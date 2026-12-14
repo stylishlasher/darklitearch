@@ -1,0 +1,6 @@
+*.iso
+*.iso.*
+out/
+work/
+.cache/
+.DS_Store
