@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=DarkLiteArch
+Comment=Lightweight SwayFX desktop
+Exec=swayfx
+Type=Application
+DesktopNames=SwayFX
+Keywords=wayland;desktop;

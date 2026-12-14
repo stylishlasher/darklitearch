@@ -5,7 +5,7 @@ root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root_dir"
 
 mapfile -d '' shell_files < <(
-  find bin install scripts test -type f \( -name '*.sh' -o -path 'bin/*' \) \
+  find bin config default install scripts test -type f \( -name '*.sh' -o -path 'bin/*' \) \
     -not -path '*/.git/*' -print0 2>/dev/null | sort -z
 )
 

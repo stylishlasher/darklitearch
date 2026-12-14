@@ -19,21 +19,74 @@ usage() {
 Usage: dla <command>
 
 Commands:
-  help              Show this help
+  install           Install the desktop and user configuration
+  refresh           Reinstall user configuration and reload SwayFX
+  launch            Open the Fuzzel application launcher
+  terminal          Open a Foot terminal window
+  lock              Lock the current session
+  doctor            Check required desktop components
   repository-root   Print the repository root
   version           Print the installed DarkLiteArch version
+  help              Show this help
 EOF
 }
 
+require_command() {
+  local command_name="$1"
+  if ! command -v "$command_name" >/dev/null 2>&1; then
+    printf 'error: required command not found: %s\n' "$command_name" >&2
+    exit 1
+  fi
+}
+
 case "${1:-help}" in
-  help|-h|--help)
-    usage
+  install)
+    exec "$repo_root/install/all.sh"
+    ;;
+  refresh)
+    "$repo_root/install/user/all.sh"
+    if command -v swaymsg >/dev/null 2>&1; then
+      swaymsg reload || true
+    fi
+    if command -v pkill >/dev/null 2>&1; then
+      pkill -x waybar || true
+    fi
+    if command -v waybar >/dev/null 2>&1; then
+      waybar &
+    fi
+    ;;
+  launch)
+    require_command fuzzel
+    exec fuzzel --config "${XDG_CONFIG_HOME:-$HOME/.config}/fuzzel/fuzzel.conf"
+    ;;
+  terminal)
+    require_command footclient
+    exec footclient
+    ;;
+  lock)
+    require_command swaylock-effects
+    exec swaylock-effects -c "${XDG_CONFIG_HOME:-$HOME/.config}/swaylock/config"
+    ;;
+  doctor)
+    failed=0
+    for command_name in foot footclient swayfx swayidle swaylock-effects waybar fuzzel; do
+      if command -v "$command_name" >/dev/null 2>&1; then
+        printf 'ok      %s\n' "$command_name"
+      else
+        printf 'missing %s\n' "$command_name"
+        failed=1
+      fi
+    done
+    exit "$failed"
     ;;
   repository-root)
     printf '%s\n' "$repo_root"
     ;;
   version)
     cat "$version_file"
+    ;;
+  help|-h|--help)
+    usage
     ;;
   *)
     printf 'error: unknown command: %s\n\n' "$1" >&2

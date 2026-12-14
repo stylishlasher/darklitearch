@@ -1,0 +1,110 @@
+{
+  "layer": "top",
+  "mode": "dock",
+  "position": "top",
+  "height": 34,
+  "spacing": 8,
+  "id": "bar0",
+  "ipc": true,
+  "reload_style_on_change": true,
+  "modules-left": [
+    "sway/workspaces",
+    "sway/mode"
+  ],
+  "modules-center": [
+    "sway/window"
+  ],
+  "modules-right": [
+    "pulseaudio",
+    "network",
+    "bluetooth",
+    "cpu",
+    "memory",
+    "backlight",
+    "battery",
+    "clock",
+    "tray",
+    "custom/launcher"
+  ],
+  "sway/workspaces": {
+    "disable_scroll": true,
+    "all-outputs": true,
+    "format": "{id}",
+    "format-icons": {
+      "active": "●",
+      "default": "○"
+    }
+  },
+  "sway/mode": {
+    "format": "{}"
+  },
+  "sway/window": {
+    "format": "{title}",
+    "max-length": 80
+  },
+  "pulseaudio": {
+    "format": "{icon} {volume}",
+    "format-muted": "{icon} muted",
+    "format-icons": {
+      "default": "",
+      "headphone": "",
+      "headphone-muted": "",
+      "volume-high": "",
+      "volume-medium": "",
+      "volume-low": ""
+    }
+  },
+  "network": {
+    "format": "{icon} {ifname}",
+    "format-icons": {
+      "wired": "",
+      "wifi": "",
+      "bluetooth": "",
+      "missing": ""
+    }
+  },
+  "bluetooth": {
+    "format": " {status}",
+    "format-icons": {
+      "on": "",
+      "off": ""
+    }
+  },
+  "cpu": {
+    "format": "CPU {usage}%",
+    "interval": 5
+  },
+  "memory": {
+    "format": "RAM {percentage}%",
+    "interval": 10
+  },
+  "backlight": {
+    "format": " {percent}%",
+    "minimum-intensity": 5
+  },
+  "battery": {
+    "format": " {percentage}% {time}",
+    "format-icons": [
+      "",
+      "",
+      ""
+    ],
+    "state": {
+      "warning": "",
+      "critical": ""
+    }
+  },
+  "clock": {
+    "format": "{:%a %d %b  %H:%M}",
+    "tooltip-format": "<big>{:%Y-%m-%d}</big>"
+  },
+  "tray": {
+    "icon-size": 16,
+    "spacing": 8
+  },
+  "custom/launcher": {
+    "text": "Applications",
+    "tooltip": true,
+    "on-click": "fuzzel --config ~/.config/fuzzel/fuzzel.conf"
+  }
+}
