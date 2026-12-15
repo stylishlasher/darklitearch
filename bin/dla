@@ -20,9 +20,14 @@ Usage: dla <command>
 
 Commands:
   install           Install the desktop and user configuration
-  refresh           Reinstall user configuration and reload SwayFX
-  launch            Open the Fuzzel application launcher
+  refresh           Reload the active theme, SwayFX and desktop components
+  launch            Open the smart Fuzzel launcher
   theme [command]   Manage themes and wallpaper-generated palettes
+  gui               Open the transparent TUI control center
+  waybar [action]   Manage Waybar (status, restart, preset, check)
+  fuzzel [action]   Manage Fuzzel (status, restart, check)
+  mako [action]     Manage Mako (status, restart, check)
+  sway [action]     Manage SwayFX (status, reload, check)
   browser           Open Firefox
   webapp URL        Open a URL in the isolated web-app profile
   terminal          Open a Foot terminal window
@@ -47,24 +52,20 @@ case "${1:-help}" in
     exec "$repo_root/install/all.sh"
     ;;
   refresh)
-    "$repo_root/install/user/all.sh"
-    if command -v swaymsg >/dev/null 2>&1; then
-      swaymsg reload || true
-    fi
-    if command -v pkill >/dev/null 2>&1; then
-      pkill -x waybar || true
-    fi
-    if command -v waybar >/dev/null 2>&1; then
-      waybar &
-    fi
+    exec "$repo_root/bin/dla-refresh"
     ;;
   launch)
-    require_command fuzzel
-    exec fuzzel --config "${XDG_CONFIG_HOME:-$HOME/.config}/fuzzel/fuzzel.conf"
+    exec "$repo_root/bin/dla-launcher"
     ;;
   theme)
     shift
     exec "$repo_root/bin/dla-theme" "$@"
+    ;;
+  gui)
+    exec "$repo_root/bin/dla-gui"
+    ;;
+  waybar|fuzzel|mako|sway)
+    exec "$repo_root/bin/dla-component" "$@"
     ;;
   browser)
     require_command firefox
@@ -87,7 +88,10 @@ case "${1:-help}" in
     ;;
   doctor)
     failed=0
-    for command_name in foot footclient swayfx swayidle swaylock-effects waybar fuzzel; do
+    for command_name in \
+      foot footclient swayfx swayidle swaylock-effects waybar fuzzel mako \
+      firefox bitwarden bitwarden-cli matugen fastfetch cliphist yazi \
+      wl-copy grim slurp brightnessctl pactl nmcli bluetoothctl; do
       if command -v "$command_name" >/dev/null 2>&1; then
         printf 'ok      %s\n' "$command_name"
       else

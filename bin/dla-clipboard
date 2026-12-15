@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""Select an item from cliphist with Fuzzel and copy it to the clipboard."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+
+PROGRAM = "dla-clipboard"
+
+
+class ClipboardError(Exception):
+    """An expected, user-facing clipboard failure."""
+
+
+@dataclass(frozen=True)
+class FuzzelConfig:
+    path: Path | None
+    error: str | None = None
+
+
+def error(message: str) -> None:
+    print(f"{PROGRAM}: error: {message}", file=sys.stderr)
+
+
+def find_fuzzel_config() -> FuzzelConfig:
+    override = os.environ.get("DLA_FUZZEL_CONFIG")
+    if override:
+        path = Path(override).expanduser()
+        if path.is_file():
+            return FuzzelConfig(path)
+        return FuzzelConfig(None, f"Fuzzel config does not exist: {path}")
+
+    candidates: list[Path] = []
+    config_home = os.environ.get("XDG_CONFIG_HOME")
+    if config_home:
+        base = Path(config_home).expanduser()
+    else:
+        base = Path.home() / ".config"
+    candidates.extend((base / "fuzzel" / "fuzzel.conf", base / "fuzzel" / "fuzzel.ini"))
+
+    config_dirs = os.environ.get("XDG_CONFIG_DIRS")
+    if config_dirs is None:
+        config_dirs = "/etc/xdg"
+    for config_dir in config_dirs.split(":"):
+        if config_dir:
+            base = Path(config_dir).expanduser()
+            candidates.extend((base / "fuzzel" / "fuzzel.conf", base / "fuzzel" / "fuzzel.ini"))
+
+    repository_config = Path(__file__).resolve().parent.parent / "config" / "fuzzel" / "fuzzel.conf"
+    candidates.append(repository_config)
+
+    for candidate in candidates:
+        if candidate.is_file():
+            return FuzzelConfig(candidate)
+    return FuzzelConfig(None, "Fuzzel config not found; install the DarkLiteArch user configuration")
+
+
+def require_executable(name: str) -> str:
+    executable = shutil.which(name)
+    if executable is None:
+        raise ClipboardError(f"required command not found: {name}")
+    return executable
+
+
+def run_process(
+    command: list[str], input_data: bytes | None = None
+) -> subprocess.CompletedProcess[bytes]:
+    try:
+        return subprocess.run(
+            command,
+            input=input_data,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+            shell=False,
+        )
+    except OSError as exc:
+        raise ClipboardError(f"could not run {command[0]}: {exc}") from exc
+
+
+def process_error(result: subprocess.CompletedProcess[bytes], command_name: str) -> str:
+    detail = result.stderr.decode("utf-8", errors="replace").strip()
+    if detail:
+        return f"{command_name} failed: {detail}"
+    return f"{command_name} failed with exit status {result.returncode}"
+
+
+def strip_line_ending(value: bytes) -> bytes:
+    if value.endswith(b"\n"):
+        value = value[:-1]
+    if value.endswith(b"\r"):
+        value = value[:-1]
+    return value
+
+
+def select_history_entry(entries: list[bytes], config: FuzzelConfig) -> bytes | None:
+    if not entries:
+        return None
+
+    fuzzel = require_executable("fuzzel")
+    if config.path is None:
+        raise ClipboardError(config.error or "Fuzzel config not found")
+    command = [
+        fuzzel,
+        "--dmenu",
+        "--config",
+        str(config.path),
+        "--prompt",
+        "Clipboard: ",
+        "--placeholder",
+        "Search clipboard history",
+    ]
+
+    payload = b"".join(entry + b"\n" for entry in entries)
+    result = run_process(command, payload)
+    selected = strip_line_ending(result.stdout)
+    if not selected:
+        if result.returncode != 0 and result.stderr:
+            raise ClipboardError(process_error(result, "Fuzzel"))
+        return None
+
+    # Fuzzel 1.15 echoes unmatched input in dmenu mode.  Only pass a real
+    # cliphist row to cliphist decode; arbitrary text is not a history item.
+    if selected in set(entries):
+        return selected
+
+    # Also accept an unambiguous preview column.  This is useful with
+    # pickers configured to display only the second TSV column.
+    preview_matches = [
+        entry
+        for entry in entries
+        if b"\t" in entry and entry.split(b"\t", 1)[1] == selected
+    ]
+    if len(preview_matches) == 1:
+        return preview_matches[0]
+    return None
+
+
+def copy_decoded_entry(entry: bytes) -> None:
+    cliphist = require_executable("cliphist")
+    wl_copy = require_executable("wl-copy")
+
+    decoded = run_process([cliphist, "decode"], entry + b"\n")
+    if decoded.returncode != 0:
+        raise ClipboardError(process_error(decoded, "cliphist decode"))
+
+    copied = run_process([wl_copy], decoded.stdout)
+    if copied.returncode != 0:
+        raise ClipboardError(process_error(copied, "wl-copy"))
+
+
+def usage() -> None:
+    print("Usage: dla-clipboard\n\nChoose and copy an item from the cliphist history.")
+
+
+def main(argv: list[str]) -> int:
+    if argv:
+        if argv[0] in {"-h", "--help"}:
+            usage()
+            return 0
+        error(f"unexpected argument: {argv[0]}")
+        return 2
+
+    config = find_fuzzel_config()
+    if config.error:
+        error(config.error)
+        return 1
+
+    try:
+        cliphist = require_executable("cliphist")
+        history = run_process([cliphist, "list"])
+        if history.returncode != 0:
+            raise ClipboardError(process_error(history, "cliphist list"))
+
+        entries = [line for line in history.stdout.splitlines() if line]
+        selected = select_history_entry(entries, config)
+        if selected is None:
+            if not entries:
+                print(f"{PROGRAM}: clipboard history is empty", file=sys.stderr)
+            return 0
+        copy_decoded_entry(selected)
+    except ClipboardError as exc:
+        error(str(exc))
+        return 1
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        raise SystemExit(130)

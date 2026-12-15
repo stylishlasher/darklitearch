@@ -1,0 +1,419 @@
+#!/usr/bin/env python3
+"""Transparent terminal control center for DarkLiteArch."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Iterable
+
+try:
+    from rich.console import Console
+    from rich.panel import Panel
+    from rich.prompt import Prompt
+    from rich.table import Table
+
+    RICH_AVAILABLE = True
+except ImportError:
+    RICH_AVAILABLE = False
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+THEME_COMMAND = REPO_ROOT / "bin" / "dla-theme"
+CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+STATE_DIR = CONFIG_DIR / "darklitearch"
+
+
+@dataclass(frozen=True)
+class CommandResult:
+    code: int
+    output: str
+
+
+class Dashboard:
+    def __init__(self) -> None:
+        self.console = Console() if RICH_AVAILABLE else None
+        self.palette = self.load_palette()
+
+    @staticmethod
+    def load_palette() -> dict[str, str | float]:
+        defaults: dict[str, str | float] = {
+            "background": "#111318",
+            "foreground": "#e8eaf0",
+            "muted": "#8b93a7",
+            "accent": "#89b4fa",
+            "border": "#313746",
+            "warning": "#f9e2af",
+            "critical": "#f38ba8",
+            "surface": "#1e1f25",
+            "blur": 5,
+            "opacity": 0.90,
+        }
+        palette_path = STATE_DIR / "palette.json"
+        try:
+            loaded = json.loads(palette_path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, OSError, json.JSONDecodeError):
+            return defaults
+        if isinstance(loaded, dict):
+            defaults.update(loaded)
+        return defaults
+
+    @staticmethod
+    def run(
+        command: Iterable[str],
+        *,
+        check: bool = False,
+        timeout: float = 12.0,
+    ) -> CommandResult:
+        argv = [str(item) for item in command]
+        try:
+            completed = subprocess.run(
+                argv,
+                check=False,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                timeout=timeout,
+            )
+        except FileNotFoundError:
+            return CommandResult(127, f"Command not found: {argv[0]}")
+        except subprocess.TimeoutExpired:
+            return CommandResult(124, f"Command timed out: {' '.join(argv)}")
+        if check and completed.returncode != 0:
+            return CommandResult(
+                completed.returncode,
+                completed.stdout.strip() or f"Command failed: {' '.join(argv)}",
+            )
+        return CommandResult(completed.returncode, completed.stdout.strip())
+
+    @staticmethod
+    def first_line(command: Iterable[str], default: str = "unavailable") -> str:
+        result = Dashboard.run(command)
+        if result.code != 0 or not result.output:
+            return default
+        return result.output.splitlines()[0].strip()
+
+    @staticmethod
+    def current_theme() -> str:
+        try:
+            return (STATE_DIR / "theme").read_text(encoding="utf-8").strip()
+        except (FileNotFoundError, OSError):
+            return "not initialized"
+
+    def wifi_status(self) -> str:
+        result = self.run(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device", "status"])
+        if result.code != 0:
+            return "NetworkManager unavailable"
+        rows = [line for line in result.output.splitlines() if line]
+        if not rows:
+            return "no devices"
+        wireless = []
+        for row in rows:
+            fields = row.split(":")
+            if len(fields) >= 4 and fields[1] == "wifi":
+                wireless.append(f"{fields[0]} ({fields[2]}) {fields[3]}")
+        if wireless:
+            return ", ".join(wireless)
+        return rows[0]
+
+    def bluetooth_status(self) -> str:
+        result = self.run(["bluetoothctl", "show"])
+        if result.code != 0:
+            return "Bluetooth unavailable"
+        powered = "unknown"
+        devices: list[str] = []
+        for line in result.output.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("Powered:"):
+                powered = stripped.split(":", 1)[1].strip()
+            elif stripped.startswith("Device ") and "Name:" in stripped:
+                devices.append(stripped.split("Name:", 1)[1].strip())
+        if devices:
+            return f"powered={powered}, {len(devices)} paired"
+        return f"powered={powered}"
+
+    def audio_status(self) -> str:
+        sink = self.first_line(
+            ["pactl", "get-default-sink"], default="no sink"
+        )
+        volume = self.first_line(
+            ["pactl", "get-sink-volume", "@DEFAULT_SINK@"], default="volume ?"
+        )
+        percentage = "?"
+        match = re.search(r"(\d+)%", volume)
+        if match:
+            percentage = match.group(1)
+        muted = self.first_line(
+            ["pactl", "get-sink-mute", "@DEFAULT_SINK@"], default="unknown"
+        )
+        state = "muted" if muted.lower() == "yes" else "active"
+        return f"{sink}: {percentage}% ({state})"
+
+    def service_counts(self) -> tuple[str, str]:
+        user = self.run(
+            [
+                "systemctl",
+                "--user",
+                "list-units",
+                "--type=service",
+                "--state=running",
+                "--no-legend",
+                "--no-pager",
+            ]
+        )
+        system = self.run(
+            [
+                "systemctl",
+                "list-units",
+                "--type=service",
+                "--state=running",
+                "--no-legend",
+                "--no-pager",
+            ]
+        )
+        user_count = len([line for line in user.output.splitlines() if line.strip()])
+        system_count = len([line for line in system.output.splitlines() if line.strip()])
+        return f"user: {user_count}", f"system: {system_count}"
+
+    def status_rows(self) -> list[tuple[str, str]]:
+        user_services, system_services = self.service_counts()
+        return [
+            ("Theme", self.current_theme()),
+            ("Blur / opacity", f"{self.palette.get('blur', 5)} / {float(self.palette.get('opacity', 0.9)):.2f}"),
+            ("Wayland", os.environ.get("XDG_CURRENT_DESKTOP", "SwayFX")),
+            ("Kernel", self.first_line(["uname", "-r"])),
+            ("Wi-Fi", self.wifi_status()),
+            ("Bluetooth", self.bluetooth_status()),
+            ("Audio", self.audio_status()),
+            ("Services", f"{user_services}, {system_services}"),
+        ]
+
+    def render(self) -> None:
+        if self.console is not None:
+            self.render_rich()
+            return
+        self.render_plain()
+
+    def render_rich(self) -> None:
+        assert self.console is not None
+        accent = str(self.palette["accent"])
+        foreground = str(self.palette["foreground"])
+        muted = str(self.palette["muted"])
+        border = str(self.palette["border"])
+
+        system = Table.grid(expand=True)
+        system.add_column(style=muted, no_wrap=True)
+        system.add_column(style=foreground)
+        connectivity = Table.grid(expand=True)
+        connectivity.add_column(style=muted, no_wrap=True)
+        connectivity.add_column(style=foreground)
+
+        rows = self.status_rows()
+        for index, (label, value) in enumerate(rows):
+            target = system if index < 4 else connectivity
+            target.add_row(label, value)
+
+        header = Table.grid(expand=True)
+        header.add_column(ratio=1)
+        header.add_column(ratio=1)
+        header.add_row(
+            Panel(system, title="SYSTEM", border_style=accent, padding=(0, 1)),
+            Panel(connectivity, title="CONNECTIVITY", border_style=border, padding=(0, 1)),
+        )
+        self.console.print(header)
+        self.console.print(
+            Panel(
+                "Transparent control center • Ctrl+C to exit",
+                title="DARKLITearch",
+                border_style=accent,
+                padding=(0, 1),
+            )
+        )
+
+    def render_plain(self) -> None:
+        accent = str(self.palette["accent"])
+        foreground = str(self.palette["foreground"])
+        muted = str(self.palette["muted"])
+        print(f"\x1b[38;2;{self.rgb(accent)}m╭─ DarkLiteArch Control Center ─╮\x1b[0m")
+        for label, value in self.status_rows():
+            print(
+                f"\x1b[38;2;{self.rgb(muted)}m{label:<16}\x1b[0m"
+                f"\x1b[38;2;{self.rgb(foreground)}m{value}\x1b[0m"
+            )
+        print(f"\x1b[38;2;{self.rgb(accent)}m╰──────────────────────────────────╯\x1b[0m")
+
+    @staticmethod
+    def rgb(color: str) -> str:
+        value = color.removeprefix("#")[-6:]
+        try:
+            red, green, blue = (int(value[index:index + 2], 16) for index in (0, 2, 4))
+        except ValueError:
+            return "255;255;255"
+        return f"{red};{green};{blue}"
+
+    def ask(self, question: str, choices: list[str] | None = None, default: str = "") -> str:
+        if self.console is not None:
+            return str(Prompt.ask(question, choices=choices, default=default))
+        return input(question).strip() or default
+
+    def theme_menu(self) -> None:
+        result = self.run([THEME_COMMAND, "list"])
+        if result.code != 0:
+            self.notify("Could not list themes", result.output, error=True)
+            return
+        themes = [line.strip() for line in result.output.splitlines() if line.strip()]
+        if not themes:
+            self.notify("No themes found")
+            return
+        print("Available themes:")
+        for theme in themes:
+            marker = "*" if theme == self.current_theme() else " "
+            print(f"  {marker} {theme}")
+        name = self.ask("Theme name", themes, self.current_theme())
+        if name not in themes:
+            self.notify("Unknown theme", name, error=True)
+            return
+        result = self.run([THEME_COMMAND, "set", name], check=True)
+        self.palette = self.load_palette()
+        self.notify(f"Applied theme: {name}", result.output, error=result.code != 0)
+
+    def blur_menu(self) -> None:
+        value = self.ask("SwayFX blur radius (0-10)", default=str(self.palette.get("blur", 5)))
+        if not value.isdigit() or not 0 <= int(value) <= 10:
+            self.notify("Blur must be an integer from 0 to 10", error=True)
+            return
+        result = self.run([THEME_COMMAND, "blur", value], check=True)
+        self.palette = self.load_palette()
+        self.notify(f"Blur set to {value}", result.output, error=result.code != 0)
+
+    def wifi_menu(self) -> None:
+        scan = self.run(
+            ["nmcli", "device", "wifi", "list", "--rescan", "yes"], timeout=25
+        )
+        if scan.code != 0:
+            self.notify("Wi-Fi scan failed", scan.output, error=True)
+            return
+        networks: list[str] = []
+        for line in scan.output.splitlines():
+            fields = line.split(":")
+            if fields and fields[0] and fields[0] not in networks:
+                networks.append(fields[0])
+        if not networks:
+            self.notify("No Wi-Fi networks found")
+            return
+        print("Visible networks:")
+        for network in networks:
+            print(f"  {network}")
+        ssid = self.ask("SSID to connect", networks, networks[0])
+        result = self.run(["nmcli", "device", "wifi", "connect", ssid], check=True)
+        self.notify(f"Connecting to {ssid}", result.output, error=result.code != 0)
+
+    def bluetooth_menu(self) -> None:
+        if shutil.which("blueman-manager"):
+            self.run(["blueman-manager"], timeout=3600)
+            return
+        if shutil.which("bluetoothctl"):
+            self.run(["bluetoothctl"], timeout=3600)
+            return
+        self.notify("Bluetooth tools are not installed", error=True)
+
+    def audio_menu(self) -> None:
+        if shutil.which("pavucontrol"):
+            self.run(["pavucontrol"], timeout=3600)
+            return
+        if shutil.which("wpactl"):
+            self.run(["wpactl"], timeout=3600)
+            return
+        self.notify("Audio control tools are not installed", error=True)
+
+    def services_menu(self) -> None:
+        result = self.run(
+            [
+                "systemctl",
+                "--user",
+                "list-units",
+                "--type=service",
+                "--state=running",
+                "--no-legend",
+                "--no-pager",
+            ]
+        )
+        if result.code != 0:
+            self.notify("Could not list user services", result.output, error=True)
+            return
+        services: list[str] = []
+        for line in result.output.splitlines():
+            fields = line.split()
+            if fields:
+                services.append(fields[0])
+        if not services:
+            self.notify("No running user services")
+            return
+        print("Running user services:")
+        for service in services:
+            print(f"  {service}")
+        service = self.ask("Service", services, services[0])
+        action = self.ask("Action", ["status", "restart", "stop"], "status")
+        if action == "status":
+            result = self.run(["systemctl", "--user", "status", service, "--no-pager"])
+        elif action in {"restart", "stop"}:
+            result = self.run(["systemctl", "--user", action, service], check=True)
+        else:
+            return
+        self.notify(f"Service {action}: {service}", result.output, error=result.code != 0)
+
+    def notify(self, title: str, detail: str = "", *, error: bool = False) -> None:
+        if self.console is not None:
+            style = str(self.palette["critical"] if error else self.palette["accent"])
+            self.console.print(title, style=style)
+            if detail:
+                self.console.print(detail)
+            return
+        print(title)
+        if detail:
+            print(detail)
+
+    def run_loop(self) -> int:
+        if not sys.stdin.isatty():
+            self.render()
+            return 0
+
+        while True:
+            self.render()
+            choice = self.ask(
+                "Select action",
+                ["1", "2", "3", "4", "5", "6", "0"],
+                "0",
+            )
+            if choice == "0":
+                return 0
+            if choice == "1":
+                self.theme_menu()
+            elif choice == "2":
+                self.blur_menu()
+            elif choice == "3":
+                self.wifi_menu()
+            elif choice == "4":
+                self.bluetooth_menu()
+            elif choice == "5":
+                self.audio_menu()
+            elif choice == "6":
+                self.services_menu()
+
+    def main(self) -> int:
+        try:
+            return self.run_loop()
+        except KeyboardInterrupt:
+            print()
+            return 0
+        except EOFError:
+            return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(Dashboard().main())

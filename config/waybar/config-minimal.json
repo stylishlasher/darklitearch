@@ -1,0 +1,42 @@
+{
+  "layer": "top",
+  "mode": "dock",
+  "position": "top",
+  "height": 32,
+  "spacing": 8,
+  "id": "bar0",
+  "ipc": true,
+  "reload_style_on_change": true,
+  "modules-left": [
+    "sway/workspaces"
+  ],
+  "modules-center": [
+    "sway/window"
+  ],
+  "modules-right": [
+    "clock",
+    "custom/launcher"
+  ],
+  "sway/workspaces": {
+    "disable_scroll": true,
+    "all-outputs": true,
+    "format": "{id}",
+    "format-icons": {
+      "active": "●",
+      "default": "○"
+    }
+  },
+  "sway/window": {
+    "format": "{title}",
+    "max-length": 60
+  },
+  "clock": {
+    "format": "{%H:%M}",
+    "tooltip-format": "<big>{:%Y-%m-%d}</big>"
+  },
+  "custom/launcher": {
+    "text": "Applications",
+    "tooltip": true,
+    "on-click": "~/.local/bin/dla-launcher"
+  }
+}

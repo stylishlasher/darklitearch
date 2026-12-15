@@ -59,13 +59,13 @@ current_theme() {
 
 refresh_components() {
   if command -v swaymsg >/dev/null 2>&1; then
-    swaymsg reload || true
+    swaymsg reload >/dev/null 2>&1 || true
   fi
   if command -v pkill >/dev/null 2>&1; then
-    pkill -USR2 -x waybar || true
+    pkill -USR2 -x waybar >/dev/null 2>&1 || true
   fi
   if command -v makoctl >/dev/null 2>&1; then
-    makoctl reload || true
+    makoctl reload >/dev/null 2>&1 || true
   fi
   if [[ -f "$palette_file" && -f "$foot_signal" ]]; then
     python3 "$foot_signal" --palette "$palette_file" || true
@@ -115,6 +115,7 @@ apply_wallpaper() {
     --mode dark \
     --type scheme-tonal-spot \
     --prefer darkness \
+    --dry-run \
     --json hex > "$raw_palette"
 
   render_palette "$raw_palette" "wallpaper:$(basename "$wallpaper_path")"

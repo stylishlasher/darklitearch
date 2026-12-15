@@ -105,6 +105,6 @@
   "custom/launcher": {
     "text": "Applications",
     "tooltip": true,
-    "on-click": "fuzzel --config ~/.config/fuzzel/fuzzel.conf"
+    "on-click": "~/.local/bin/dla-launcher"
   }
 }

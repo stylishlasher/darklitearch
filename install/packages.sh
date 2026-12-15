@@ -35,7 +35,7 @@ if ! command -v yay >/dev/null 2>&1; then
   trap 'rm -rf "$yay_build_dir"' EXIT
   git clone --depth 1 https://aur.archlinux.org/yay-bin.git \
     "$yay_build_dir/yay-bin"
-  make -C "$yay_build_dir/yay-bin" -si --noconfirm
+  makepkg -C "$yay_build_dir/yay-bin" -si --noconfirm
   rm -rf "$yay_build_dir"
   trap - EXIT
 fi

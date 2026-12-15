@@ -12,6 +12,7 @@ greetd
 greetd-tuigreet
 jq
 libnotify
+librsvg
 mako
 matugen
 networkmanager

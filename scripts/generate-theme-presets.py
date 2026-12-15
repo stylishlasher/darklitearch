@@ -150,7 +150,7 @@ PALETTES: dict[str, dict[str, Any]] = {
             "bright_magenta": "#bb9af7", "bright_cyan": "#7dcfff",
             "bright_white": "#c0caf5",
         },
-        "blur": 7,
+        "blur": 9,
         "blur_passes": 4,
         "opacity": 0.87,
     },
@@ -173,9 +173,9 @@ PALETTES: dict[str, dict[str, Any]] = {
             "bright_magenta": "#d699b6", "bright_cyan": "#83c092",
             "bright_white": "#ffffff",
         },
-        "blur": 6,
+        "blur": 3,
         "blur_passes": 3,
-        "opacity": 0.90,
+        "opacity": 0.93,
     },
     "dracula": {
         "name": "Dracula",
@@ -196,9 +196,9 @@ PALETTES: dict[str, dict[str, Any]] = {
             "bright_magenta": "#ff79c6", "bright_cyan": "#8be9fd",
             "bright_white": "#ffffff",
         },
-        "blur": 6,
+        "blur": 2,
         "blur_passes": 3,
-        "opacity": 0.88,
+        "opacity": 0.86,
     },
 }
 

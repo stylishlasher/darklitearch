@@ -2,7 +2,7 @@
 
 set $mod Mod4
 set $term footclient
-set $menu fuzzel --config $HOME/.config/fuzzel/fuzzel.conf
+set $dla $HOME/.local/bin/dla
 set $browser firefox
 set $password_manager bitwarden
 set $lock swaylock-effects
@@ -43,6 +43,7 @@ titlebar_padding 7 3
 # Window rules
 for_window [app_id="pavucontrol"] floating enable, resize set 900 650
 for_window [app_id="blueman-manager"] floating enable
+for_window [app_id="darklitearch-gui"] floating enable, resize set 1100 720
 for_window [window_role="dialog"] floating enable
 for_window [window_role="pop-up"] floating enable
 for_window [class="Gnome-screenshot"] floating enable
@@ -52,14 +53,40 @@ exec foot --server
 exec mako
 exec waybar -b bar0
 exec swayidle -w
+exec wl-paste --watch cliphist store
 
-# Launcher and applications
-bindsym $mod+d exec $menu --no-exit-on-keyboard-focus-loss
+# Core applications
 bindsym $mod+Return exec $term
 bindsym $mod+Shift+Return exec $term --hold
 bindsym $mod+b exec $browser
+bindsym $mod+e exec $term yazi
 bindsym $mod+Shift+p exec $password_manager
-bindsym $mod+Shift+l exec $lock -f -c $swaylock_config
+
+# Smart launcher, clipboard and emoji
+bindsym $mod+space exec $HOME/.local/bin/dla-launcher
+bindsym $mod+d exec $HOME/.local/bin/dla-launcher
+bindsym $mod+v exec $HOME/.local/bin/dla-clipboard
+bindsym $mod+period exec $HOME/.local/bin/dla-emoji
+
+# Theme menu and transparent control center
+bindsym $mod+t exec $HOME/.local/bin/dla-theme menu
+bindsym $mod+m exec $term --app-id=darklitearch-gui -T "DarkLiteArch Control" $dla gui
+
+# Window controls
+bindsym $mod+q kill
+bindsym $mod+f fullscreen toggle
+bindsym $mod+Shift+space floating toggle
+bindsym $mod+Shift+e layout toggle split
+
+# Focus and movement
+bindsym $mod+Left focus left
+bindsym $mod+Down focus down
+bindsym $mod+Up focus up
+bindsym $mod+Right focus right
+bindsym $mod+Shift+Left move left
+bindsym $mod+Shift+Down move down
+bindsym $mod+Shift+Up move up
+bindsym $mod+Shift+Right move right
 
 # Workspaces
 bindsym $mod+1 workspace number 1
@@ -80,25 +107,6 @@ bindsym $mod+Shift+6 move container to workspace number 6
 bindsym $mod+Shift+7 move container to workspace number 7
 bindsym $mod+Shift+8 move container to workspace number 8
 bindsym $mod+Shift+9 move container to workspace number 9
-bindsym $mod+Shift+s workspace number 1
-bindsym $mod+Shift+d workspace number 2
-bindsym $mod+Shift+f workspace number 3
-bindsym $mod+Shift+g workspace number 4
-bindsym $mod+Shift+h workspace number 5
-
-# Focus and movement
-bindsym $mod+Left focus left
-bindsym $mod+Down focus down
-bindsym $mod+Up focus up
-bindsym $mod+Right focus right
-bindsym $mod+Shift+Left move left
-bindsym $mod+Shift+Down move down
-bindsym $mod+Shift+Up move up
-bindsym $mod+Shift+Right move right
-bindsym $mod+Shift+space floating toggle
-bindsym $mod+f fullscreen toggle
-bindsym $mod+Shift+e layout toggle split
-bindsym $mod+Shift+k kill
 
 # Resize mode
 bindsym $mod+r mode "resize"
@@ -112,12 +120,20 @@ mode "resize" {
   bindsym Return mode "default"
 }
 
-# Screenshots and clipboard
-bindsym $mod+Shift+c exec sh -c 'grim -g "$(slurp)" - | wl-copy'
-bindsym $mod+Shift+v exec sh -c 'wl-paste --type text --no-newline | footclient'
+# Screenshots
+bindsym Print exec $HOME/.local/bin/dla-screenshot clipboard
+bindsym Shift+Print exec $HOME/.local/bin/dla-screenshot save
 
-# Session and reload
+# Session, lock and refresh
+bindsym $mod+l exec $lock -f -c $swaylock_config
+bindsym $mod+Shift+r exec $dla refresh
 bindsym $mod+Shift+b exec swaymsg bar toggle
 bindsym $mod+Shift+q exec swaymsg exit
 bindsym $mod+Shift+BackSpace exec swaymsg exit
-bindsym $mod+Shift+r exec swaymsg reload
+
+# Media keys
+bindsym XF86AudioRaiseVolume exec pactl set-sink-volume @DEFAULT_SINK@ +5%
+bindsym XF86AudioLowerVolume exec pactl set-sink-volume @DEFAULT_SINK@ -5%
+bindsym XF86AudioMute exec pactl set-sink-mute @DEFAULT_SINK@ toggle
+bindsym XF86MonBrightnessUp exec brightnessctl set +10%
+bindsym XF86MonBrightnessDown exec brightnessctl set -10%

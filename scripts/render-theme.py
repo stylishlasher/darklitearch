@@ -48,13 +48,19 @@ def parse_color(value: str) -> str:
 
 def color_at(data: dict[str, Any], name: str, default: str) -> str:
     colors = data.get("colors", {})
-    entry = colors.get(name, {})
+    entry = colors.get(name, {}) if isinstance(colors, dict) else {}
+    if not entry and isinstance(colors, dict):
+        dark = colors.get("dark", {})
+        if isinstance(dark, dict):
+            entry = dark.get(name, {})
     if isinstance(entry, dict):
         selected = entry.get("default", entry.get("dark", {}))
         if isinstance(selected, dict) and "color" in selected:
             return parse_color(selected["color"])
         if isinstance(selected, str):
             return parse_color(selected)
+    elif isinstance(entry, str):
+        return parse_color(entry)
     if name in data and isinstance(data[name], str):
         return parse_color(data[name])
     return parse_color(default)

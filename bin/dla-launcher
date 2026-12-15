@@ -1,0 +1,796 @@
+#!/usr/bin/env python3
+"""Keyboard-driven XDG application launcher for DarkLiteArch.
+
+Applications are presented through Fuzzel's dmenu mode.  Fuzzel 1.15 returns
+the text typed by the user when it does not match an entry; that text is used
+for arithmetic, web search, or direct command execution below.
+"""
+
+from __future__ import annotations
+
+import ast
+import configparser
+import math
+import operator
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Iterable
+from urllib.parse import urlencode
+
+
+PROGRAM = "dla-launcher"
+MAX_DESKTOP_FILE_SIZE = 1024 * 1024
+MAX_EXPRESSION_LENGTH = 512
+MAX_EXPRESSION_NODES = 128
+MAX_LITERAL_MAGNITUDE = 10**12
+MAX_RESULT_MAGNITUDE = 10**1000
+MAX_EXPONENT = 64
+
+# DuckDuckGo's -site: operators keep image/social-pinboard spam out of the
+# result page.  The list includes Pinterest's common country domains and
+# related pinboard/social domains.
+SPAM_SITE_DOMAINS = (
+    "pinterest.com",
+    "pinterest.ca",
+    "pinterest.co.uk",
+    "pinterest.com.au",
+    "pinterest.fr",
+    "pinterest.de",
+    "pinterest.es",
+    "pinterest.it",
+    "pinterest.ru",
+    "pinterest.jp",
+    "pinimg.com",
+    "pinboard.com",
+    "pinboard.in",
+    "pin.it",
+    "pin.me",
+    "tumblr.com",
+    "facebook.com",
+    "instagram.com",
+    "threads.net",
+    "tiktok.com",
+    "twitter.com",
+    "x.com",
+    "reddit.com",
+    "linkedin.com",
+    "quora.com",
+    "weibo.com",
+    "vk.com",
+)
+
+SAFE_FUNCTIONS: dict[str, Callable[..., int | float]] = {
+    "abs": abs,
+    "ceil": math.ceil,
+    "floor": math.floor,
+    "int": int,
+    "float": float,
+    "log": math.log,
+    "max": max,
+    "min": min,
+    "pow": pow,
+    "round": round,
+    "sin": math.sin,
+    "cos": math.cos,
+    "exp": math.exp,
+    "tan": math.tan,
+    "sqrt": math.sqrt,
+    "trunc": math.trunc,
+}
+
+ALLOWED_AST_NODES = (
+    ast.Expression,
+    ast.BinOp,
+    ast.UnaryOp,
+    ast.Constant,
+    ast.Load,
+    ast.Add,
+    ast.Sub,
+    ast.Mult,
+    ast.Div,
+    ast.FloorDiv,
+    ast.Mod,
+    ast.Pow,
+    ast.UAdd,
+    ast.USub,
+    ast.Call,
+    ast.Name,
+)
+
+BINARY_OPERATORS: dict[type[ast.operator], Callable[[int | float, int | float], int | float]] = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod,
+    ast.Pow: operator.pow,
+}
+
+UNARY_OPERATORS: dict[type[ast.unaryop], Callable[[int | float], int | float]] = {
+    ast.UAdd: operator.pos,
+    ast.USub: operator.neg,
+}
+
+DESKTOP_FIELD_CODES = frozenset("fFuUidDcnNvm")
+ARITHMETIC_FUNCTION_RE = re.compile(
+    r"\b(?:abs|ceil|cos|exp|floor|float|int|log|max|min|pow|round|sin|sqrt|tan|trunc)\s*\(",
+    re.IGNORECASE,
+)
+
+
+class LauncherError(Exception):
+    """An expected, user-facing launcher failure."""
+
+
+class ExpressionError(LauncherError):
+    """An arithmetic expression was recognized but could not be evaluated."""
+
+
+@dataclass(frozen=True)
+class Application:
+    desktop_id: str
+    name: str
+    generic_name: str
+    exec_argv: tuple[str, ...]
+    terminal: bool
+
+
+@dataclass(frozen=True)
+class FuzzelConfig:
+    path: Path | None
+    error: str | None = None
+
+
+def error(message: str) -> None:
+    print(f"{PROGRAM}: error: {message}", file=sys.stderr)
+
+
+def find_fuzzel_config() -> FuzzelConfig:
+    override = os.environ.get("DLA_FUZZEL_CONFIG")
+    if override:
+        path = Path(override).expanduser()
+        if path.is_file():
+            return FuzzelConfig(path)
+        return FuzzelConfig(None, f"Fuzzel config does not exist: {path}")
+
+    candidates: list[Path] = []
+    config_home = os.environ.get("XDG_CONFIG_HOME")
+    if config_home:
+        base = Path(config_home).expanduser()
+    else:
+        base = Path.home() / ".config"
+    candidates.extend((base / "fuzzel" / "fuzzel.conf", base / "fuzzel" / "fuzzel.ini"))
+
+    config_dirs = os.environ.get("XDG_CONFIG_DIRS")
+    if config_dirs is None:
+        config_dirs = "/etc/xdg"
+    for config_dir in config_dirs.split(":"):
+        if config_dir:
+            base = Path(config_dir).expanduser()
+            candidates.extend((base / "fuzzel" / "fuzzel.conf", base / "fuzzel" / "fuzzel.ini"))
+
+    repository_config = Path(__file__).resolve().parent.parent / "config" / "fuzzel" / "fuzzel.conf"
+    candidates.append(repository_config)
+
+    for candidate in candidates:
+        if candidate.is_file():
+            return FuzzelConfig(candidate)
+    return FuzzelConfig(None, "Fuzzel config not found; install the DarkLiteArch user configuration")
+
+
+def fuzzel_command(config: FuzzelConfig, prompt: str, placeholder: str) -> list[str]:
+    if config.path is None:
+        raise LauncherError(config.error or "Fuzzel config not found")
+    return [
+        "fuzzel",
+        "--dmenu",
+        "--config",
+        str(config.path),
+        "--prompt",
+        prompt,
+        "--placeholder",
+        placeholder,
+    ]
+
+
+def require_executable(name: str) -> str:
+    executable = shutil.which(name)
+    if executable is None:
+        raise LauncherError(f"required command not found: {name}")
+    return executable
+
+
+def run_fuzzel(
+    command: list[str], payload: str
+) -> tuple[str | None, str | None]:
+    try:
+        result = subprocess.run(
+            command,
+            input=payload,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            shell=False,
+        )
+    except FileNotFoundError:
+        return None, "required command not found: fuzzel"
+    except OSError as exc:
+        return None, f"could not run Fuzzel: {exc}"
+
+    selected = result.stdout.rstrip("\r\n")
+    if selected:
+        return selected, None
+    if result.returncode != 0:
+        detail = result.stderr.strip()
+        if detail:
+            return None, detail
+    return None, None
+
+
+def desktop_data_roots() -> list[Path]:
+    data_home = os.environ.get("XDG_DATA_HOME")
+    if data_home:
+        roots = [Path(data_home).expanduser()]
+    else:
+        roots = [Path.home() / ".local" / "share"]
+
+    data_dirs = os.environ.get("XDG_DATA_DIRS")
+    if data_dirs is None:
+        data_dirs = "/usr/local/share:/usr/share"
+    roots.extend(Path(item).expanduser() for item in data_dirs.split(":") if item)
+    return roots
+
+
+def desktop_unescape(value: str) -> str:
+    result: list[str] = []
+    index = 0
+    while index < len(value):
+        if value[index] == "\\" and index + 1 < len(value):
+            escaped = value[index + 1]
+            if escaped in {"s", "n", "t", "\\"}:
+                result.append({"s": " ", "n": "\n", "t": "\t", "\\": "\\"}[escaped])
+                index += 2
+                continue
+        result.append(value[index])
+        index += 1
+    return "".join(result)
+
+
+def locale_candidates() -> list[str]:
+    locales: list[str] = []
+    for variable in ("LC_ALL", "LC_MESSAGES", "LANG"):
+        value = os.environ.get(variable)
+        if value and value not in {"C", "POSIX"}:
+            locales.append(value)
+    language_value = os.environ.get("LANGUAGE")
+    if language_value:
+        locales.extend(item for item in language_value.split(":") if item)
+
+    result: list[str] = []
+    for locale in locales:
+        normalized = locale.split(".", 1)[0].split("@", 1)[0]
+        for candidate in (normalized, normalized.split("_", 1)[0]):
+            if candidate and candidate not in result:
+                result.append(candidate)
+    return result
+
+
+def localized_value(parser: configparser.ConfigParser, key: str) -> str:
+    for locale in locale_candidates():
+        value = parser.get("Desktop Entry", f"{key}[{locale}]", fallback=None)
+        if value is not None and value:
+            return desktop_unescape(value)
+    return desktop_unescape(parser.get("Desktop Entry", key, fallback="").strip())
+
+
+def single_line(value: str) -> str:
+    return " ".join(value.replace("\t", " ").splitlines()).strip()
+
+
+def desktop_exec_value(value: str) -> str:
+    """Remove desktop-entry field codes while preserving a literal %%."""
+
+    result: list[str] = []
+    index = 0
+    while index < len(value):
+        if value[index] != "%":
+            result.append(value[index])
+            index += 1
+            continue
+        if index + 1 >= len(value):
+            result.append("%")
+            break
+        marker = value[index + 1]
+        if marker == "%":
+            result.append("%")
+        elif marker in DESKTOP_FIELD_CODES:
+            pass
+        else:
+            raise ValueError(f"invalid desktop Exec field code: %{marker}")
+        index += 2
+    return "".join(result)
+
+
+def parse_desktop_exec(value: str) -> tuple[str, ...]:
+    try:
+        argv = tuple(shlex.split(desktop_exec_value(value), posix=True))
+    except ValueError as exc:
+        raise ValueError(f"invalid desktop Exec value: {exc}") from exc
+    if not argv:
+        raise ValueError("desktop Exec value is empty")
+    return argv
+
+
+def boolean_desktop_value(value: str) -> bool:
+    return value.strip().casefold() == "true"
+
+
+def current_desktops() -> set[str]:
+    value = os.environ.get("XDG_CURRENT_DESKTOP", "")
+    return {part.strip().casefold() for part in value.split(":") if part.strip()}
+
+
+def application_visible(parser: configparser.ConfigParser) -> bool:
+    entry = parser["Desktop Entry"]
+    if boolean_desktop_value(entry.get("Hidden", "false")):
+        return False
+    if boolean_desktop_value(entry.get("NoDisplay", "false")):
+        return False
+
+    desktops = current_desktops()
+    if desktops:
+        only_show_in = {
+            part.strip().casefold()
+            for part in entry.get("OnlyShowIn", "").split(":")
+            if part.strip()
+        }
+        not_show_in = {
+            part.strip().casefold()
+            for part in entry.get("NotShowIn", "").split(":")
+            if part.strip()
+        }
+        if only_show_in and desktops.isdisjoint(only_show_in):
+            return False
+        if desktops & not_show_in:
+            return False
+    return True
+
+
+def parse_desktop_file(path: Path, desktop_id: str) -> Application | None:
+    try:
+        if path.stat().st_size > MAX_DESKTOP_FILE_SIZE:
+            return None
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+    parser = configparser.ConfigParser(interpolation=None, strict=False)
+    parser.optionxform = str
+    try:
+        parser.read_string(text)
+    except configparser.Error:
+        return None
+    if not parser.has_section("Desktop Entry"):
+        return None
+
+    entry = parser["Desktop Entry"]
+    if entry.get("Type", "Application").strip() != "Application":
+        return None
+    if not application_visible(parser):
+        return None
+
+    name = single_line(localized_value(parser, "Name"))
+    generic_name = single_line(localized_value(parser, "GenericName"))
+    exec_value = entry.get("Exec", "").strip()
+    if not name or not exec_value:
+        return None
+
+    try_exec = entry.get("TryExec", "").strip()
+    if try_exec:
+        try_exec_path = Path(try_exec).expanduser() if "/" in try_exec else None
+        if try_exec_path is not None:
+            if not try_exec_path.is_file() or not os.access(try_exec_path, os.X_OK):
+                return None
+        elif shutil.which(try_exec) is None:
+            return None
+
+    try:
+        exec_argv = parse_desktop_exec(exec_value)
+    except ValueError:
+        return None
+
+    return Application(
+        desktop_id=desktop_id,
+        name=name,
+        generic_name=generic_name,
+        exec_argv=exec_argv,
+        terminal=boolean_desktop_value(entry.get("Terminal", "false")),
+    )
+
+
+def discover_applications() -> list[Application]:
+    applications: list[Application] = []
+    seen_desktop_ids: set[str] = set()
+
+    for data_root in desktop_data_roots():
+        applications_root = data_root / "applications"
+        if not applications_root.is_dir():
+            continue
+        try:
+            paths = sorted(applications_root.rglob("*.desktop"))
+        except OSError:
+            continue
+        for path in paths:
+            if not path.is_file():
+                continue
+            try:
+                relative = path.relative_to(applications_root)
+            except ValueError:
+                continue
+            desktop_id = str(relative.with_suffix(""))
+            if desktop_id in seen_desktop_ids:
+                continue
+            application = parse_desktop_file(path, desktop_id)
+            if application is None:
+                continue
+            seen_desktop_ids.add(desktop_id)
+            applications.append(application)
+
+    applications.sort(key=lambda item: (item.name.casefold(), item.desktop_id.casefold()))
+    return applications
+
+
+def unique_application_labels(applications: Iterable[Application]) -> dict[str, Application]:
+    application_list = list(applications)
+    name_counts = Counter(application.name for application in application_list)
+    labels: dict[str, Application] = {}
+
+    for application in application_list:
+        label = application.name
+        if name_counts[application.name] > 1:
+            detail = application.generic_name or application.desktop_id
+            label = f"{application.name} ({detail})"
+        base_label = label
+        suffix = 2
+        while label in labels:
+            label = f"{base_label} [{suffix}]"
+            suffix += 1
+        labels[label] = application
+    return labels
+
+
+def check_number(value: int | float) -> int | float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ExpressionError("only numeric values are allowed")
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ExpressionError("the result is not finite")
+    if abs(value) > MAX_RESULT_MAGNITUDE:
+        raise ExpressionError("the result is too large")
+    return value
+
+
+def evaluate_ast_node(node: ast.AST) -> int | float:
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, bool) or not isinstance(node.value, (int, float)):
+            raise ExpressionError("only numeric literals are allowed")
+        if abs(node.value) > MAX_LITERAL_MAGNITUDE:
+            raise ExpressionError("numeric literal is too large")
+        return node.value
+
+    if isinstance(node, ast.BinOp):
+        left = evaluate_ast_node(node.left)
+        right = evaluate_ast_node(node.right)
+        if isinstance(node.op, ast.Pow):
+            if abs(right) > MAX_EXPONENT:
+                raise ExpressionError("exponent is too large")
+            if abs(left) > MAX_LITERAL_MAGNITUDE:
+                raise ExpressionError("power base is too large")
+        operation = BINARY_OPERATORS.get(type(node.op))
+        if operation is None:
+            raise ExpressionError("operator is not allowed")
+        try:
+            value = operation(left, right)
+        except (ArithmeticError, TypeError, ValueError) as exc:
+            raise ExpressionError(str(exc)) from exc
+        return check_number(value)
+
+    if isinstance(node, ast.UnaryOp):
+        value = evaluate_ast_node(node.operand)
+        operation = UNARY_OPERATORS.get(type(node.op))
+        if operation is None:
+            raise ExpressionError("operator is not allowed")
+        return check_number(operation(value))
+
+    if isinstance(node, ast.Call):
+        if not isinstance(node.func, ast.Name):
+            raise ExpressionError("function calls are not allowed")
+        function_name = node.func.id
+        function = SAFE_FUNCTIONS.get(function_name)
+        if function is None:
+            raise ExpressionError(f"function is not allowed: {function_name}")
+        if node.keywords:
+            raise ExpressionError("keyword arguments are not allowed")
+        arguments = [evaluate_ast_node(argument) for argument in node.args]
+        if function_name == "pow" and len(arguments) not in {2, 3}:
+            raise ExpressionError(f"wrong number of arguments for {function_name}")
+        if function_name == "round" and len(arguments) not in {1, 2}:
+            raise ExpressionError(f"wrong number of arguments for {function_name}")
+        if function_name == "pow":
+            if abs(arguments[1]) > MAX_EXPONENT:
+                raise ExpressionError("exponent is too large")
+            if abs(arguments[0]) > MAX_LITERAL_MAGNITUDE:
+                raise ExpressionError("power base is too large")
+        try:
+            value = function(*arguments)
+        except (ArithmeticError, TypeError, ValueError, OverflowError) as exc:
+            raise ExpressionError(str(exc)) from exc
+        return check_number(value)
+
+    raise ExpressionError("expression element is not allowed")
+
+
+def looks_like_arithmetic(text: str) -> bool:
+    return any(character.isdigit() for character in text) or bool(
+        ARITHMETIC_FUNCTION_RE.search(text)
+    )
+
+
+def evaluate_arithmetic(text: str) -> int | float | None:
+    expression = text.strip()
+    if expression.startswith("="):
+        expression = expression[1:].strip()
+    if not expression or len(expression) > MAX_EXPRESSION_LENGTH:
+        return None
+    if not looks_like_arithmetic(expression):
+        return None
+
+    try:
+        tree = ast.parse(expression, mode="eval")
+    except (SyntaxError, ValueError, MemoryError, RecursionError):
+        return None
+
+    nodes = list(ast.walk(tree))
+    if len(nodes) > MAX_EXPRESSION_NODES:
+        raise ExpressionError("expression is too complex")
+    if any(not isinstance(node, ALLOWED_AST_NODES) for node in nodes):
+        raise ExpressionError("expression contains an unsupported Python construct")
+    return evaluate_ast_node(tree.body)
+
+
+def copy_text(text: str) -> None:
+    wl_copy = require_executable("wl-copy")
+    try:
+        result = subprocess.run(
+            [wl_copy],
+            input=text.encode("utf-8"),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            check=False,
+            shell=False,
+        )
+    except OSError as exc:
+        raise LauncherError(f"could not run wl-copy: {exc}") from exc
+    if result.returncode != 0:
+        detail = result.stderr.decode("utf-8", errors="replace").strip()
+        suffix = f": {detail}" if detail else ""
+        raise LauncherError(f"wl-copy failed{suffix}")
+
+
+def choose_calculator_result(
+    config: FuzzelConfig, expression: str, result: int | float
+) -> None:
+    result_text = str(result)
+    label = f"{expression} = {result_text}"
+    selected, failure = run_fuzzel(
+        fuzzel_command(
+            config,
+            "Result: ",
+            "Press Enter to copy the calculated result",
+        ),
+        f"{label}\n",
+    )
+    if failure:
+        raise LauncherError(f"Fuzzel failed: {failure}")
+    if selected != label:
+        return
+    copy_text(result_text)
+    print(result_text)
+
+
+def desktop_search_query(query: str) -> str:
+    exclusions = " ".join(f"-site:{domain}" for domain in SPAM_SITE_DOMAINS)
+    return f"{query} {exclusions}"
+
+
+def duckduckgo_url(query: str) -> str:
+    cleaned = " ".join(query.split())
+    if not cleaned:
+        raise LauncherError("search query is empty")
+    return "https://duckduckgo.com/?" + urlencode({"q": desktop_search_query(cleaned)})
+
+
+def open_web_search(query: str) -> None:
+    firefox = require_executable("firefox")
+    url = duckduckgo_url(query)
+    try:
+        process = subprocess.Popen(
+            [firefox, url],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            shell=False,
+            start_new_session=True,
+        )
+        try:
+            process.wait(timeout=0.25)
+        except subprocess.TimeoutExpired:
+            pass
+    except OSError as exc:
+        raise LauncherError(f"could not start Firefox: {exc}") from exc
+
+
+def launch_command(command_text: str) -> None:
+    try:
+        argv = shlex.split(command_text, posix=True)
+    except ValueError as exc:
+        raise LauncherError(f"invalid command: {exc}") from exc
+    if not argv:
+        raise LauncherError("command is empty")
+
+    executable = shutil.which(argv[0])
+    if executable is None:
+        raise LauncherError(f"command not found: {argv[0]}")
+    resolved_argv = [executable, *argv[1:]]
+    try:
+        result = subprocess.run(
+            resolved_argv,
+            stdin=subprocess.DEVNULL,
+            check=False,
+            shell=False,
+        )
+    except OSError as exc:
+        raise LauncherError(f"could not run {argv[0]}: {exc}") from exc
+    if result.returncode != 0:
+        raise LauncherError(f"command failed with exit status {result.returncode}: {argv[0]}")
+
+
+def launch_application(application: Application) -> None:
+    argv = list(application.exec_argv)
+    if application.terminal:
+        terminal_override = os.environ.get("DLA_TERMINAL")
+        if terminal_override:
+            try:
+                terminal_argv = shlex.split(terminal_override, posix=True)
+            except ValueError as exc:
+                raise LauncherError(f"invalid DLA_TERMINAL value: {exc}") from exc
+            if not terminal_argv:
+                raise LauncherError("DLA_TERMINAL is empty")
+        else:
+            terminal = shutil.which("foot") or shutil.which("x-terminal-emulator")
+            if terminal is None:
+                raise LauncherError("no terminal emulator found for a Terminal=true application")
+            terminal_argv = [terminal]
+            if Path(terminal).name == "x-terminal-emulator":
+                terminal_argv.append("-e")
+
+        argv = [*terminal_argv, *argv]
+
+    executable = shutil.which(argv[0])
+    if executable is None:
+        raise LauncherError(f"application command not found: {argv[0]}")
+    resolved_argv = [executable, *argv[1:]]
+    environment = os.environ.copy()
+    environment["DESKTOP_ENTRY_ID"] = application.desktop_id
+    try:
+        process = subprocess.Popen(
+            resolved_argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=environment,
+            shell=False,
+            start_new_session=True,
+        )
+        try:
+            process.wait(timeout=0.25)
+        except subprocess.TimeoutExpired:
+            pass
+    except OSError as exc:
+        raise LauncherError(f"could not launch {application.name}: {exc}") from exc
+
+
+def dispatch(
+    selection: str,
+    labels: dict[str, Application],
+    config: FuzzelConfig,
+) -> None:
+    application = labels.get(selection)
+    if application is not None:
+        launch_application(application)
+        return
+
+    stripped = selection.strip()
+    if stripped.startswith(">"):
+        launch_command(stripped[1:].strip())
+        return
+    if stripped.startswith("?"):
+        open_web_search(stripped[1:].strip())
+        return
+
+    try:
+        result = evaluate_arithmetic(stripped)
+    except ExpressionError:
+        raise
+    if result is not None:
+        choose_calculator_result(config, stripped, result)
+        return
+
+    # Fuzzel's raw-input fallback is useful: arbitrary text becomes a normal
+    # DuckDuckGo search instead of being discarded.
+    open_web_search(stripped)
+
+
+def usage() -> None:
+    print(
+        """Usage: dla-launcher
+
+Choose an XDG application with Fuzzel.  Unmatched text is searched on
+DuckDuckGo.  Prefixes: '>command' runs a command directly and '?query'
+searches DuckDuckGo.  Arithmetic expressions show a result row that can be
+copied with Enter."""
+    )
+
+
+def main(argv: list[str]) -> int:
+    if argv:
+        if argv[0] in {"-h", "--help"}:
+            usage()
+            return 0
+        error(f"unexpected argument: {argv[0]}")
+        return 2
+
+    config = find_fuzzel_config()
+    if config.error:
+        error(config.error)
+        return 1
+
+    applications = discover_applications()
+    labels = unique_application_labels(applications)
+    payload = "".join(f"{label}\n" for label in labels)
+
+    selected, failure = run_fuzzel(
+        fuzzel_command(config, "> ", "Search applications, ?search, >command, or arithmetic"),
+        payload,
+    )
+    if failure:
+        error(f"Fuzzel failed: {failure}")
+        return 1
+    if selected is None or not selected:
+        return 0
+
+    try:
+        dispatch(selected, labels, config)
+    except LauncherError as exc:
+        error(str(exc))
+        return 1
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        raise SystemExit(130)
