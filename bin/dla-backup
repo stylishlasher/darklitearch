@@ -1,0 +1,668 @@
+#!/usr/bin/env python3
+"""Record and restore timestamped DarkLiteArch configuration backups."""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import datetime as dt
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import sys
+import tempfile
+import uuid
+from pathlib import Path
+from typing import Any, Iterator
+
+PROGRAM = "dla-backup"
+REGISTRY_VERSION = 1
+SYSTEM_STATE_FILE = Path("/var/lib/darklitearch/backups.json")
+SESSION_ID_PATTERN = re.compile(
+    r"^[0-9]{8}T[0-9]{6}Z-(?P<scope>user|system)-[0-9]+-[0-9a-f]{8}$"
+)
+SYSTEM_ALLOWED_PATHS = frozenset(
+    {
+        "/etc/greetd/config.toml",
+        "/usr/lib/firefox/distribution/policies.json",
+        "/usr/share/darklitearch/icon.txt",
+        "/usr/share/darklitearch/logo.txt",
+        "/usr/share/icons/hicolor/16x16/apps/darklitearch.png",
+        "/usr/share/icons/hicolor/24x24/apps/darklitearch.png",
+        "/usr/share/icons/hicolor/32x32/apps/darklitearch.png",
+        "/usr/share/icons/hicolor/48x48/apps/darklitearch.png",
+        "/usr/share/icons/hicolor/64x64/apps/darklitearch.png",
+        "/usr/share/icons/hicolor/128x128/apps/darklitearch.png",
+        "/usr/share/icons/hicolor/256x256/apps/darklitearch.png",
+        "/usr/share/icons/hicolor/512x512/apps/darklitearch.png",
+        "/usr/share/icons/hicolor/scalable/apps/darklitearch.svg",
+        "/usr/share/wayland-sessions/darklitearch.desktop",
+    }
+)
+
+
+class BackupError(Exception):
+    """An expected backup or restore failure."""
+
+
+def default_state_file(scope: str) -> Path:
+    if scope == "system":
+        return SYSTEM_STATE_FILE
+    override = os.environ.get("DLA_BACKUP_STATE")
+    if override:
+        return Path(override).expanduser().absolute()
+    return Path.home() / ".local" / "state" / "darklitearch" / "backups.json"
+
+
+def selected_state_file(args: argparse.Namespace) -> Path:
+    value = getattr(args, "state_file", None)
+    if value:
+        return Path(value).expanduser().absolute()
+    return default_state_file(args.scope)
+
+
+def now() -> str:
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="microseconds")
+
+
+def new_session_id(scope: str) -> str:
+    timestamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return f"{timestamp}-{scope}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+
+
+def validate_session_id(session_id: str, scope: str) -> None:
+    match = SESSION_ID_PATTERN.fullmatch(session_id)
+    if match is None:
+        raise BackupError(f"invalid session ID: {session_id}")
+    if match.group("scope") != scope:
+        raise BackupError("session ID scope does not match the requested scope")
+
+
+def ensure_secure_system_directory(path: Path) -> None:
+    if path == Path("/"):
+        return
+    parent = path.parent
+    ensure_secure_system_directory(parent)
+    try:
+        status = path.lstat()
+    except FileNotFoundError:
+        path.mkdir(mode=0o700)
+        os.chown(path, 0, 0)
+        return
+    if stat.S_ISLNK(status.st_mode) or not stat.S_ISDIR(status.st_mode):
+        raise BackupError(f"system state path is not a secure directory: {path}")
+    if status.st_uid != 0 or status.st_mode & 0o022:
+        raise BackupError(f"system state directory is not root-owned and private: {path}")
+
+
+def validate_state_file(path: Path, scope: str) -> None:
+    if not path.is_absolute():
+        raise BackupError(f"state file must be absolute: {path}")
+    if scope == "system":
+        if path != SYSTEM_STATE_FILE:
+            raise BackupError(
+                f"system backup state must be stored at {SYSTEM_STATE_FILE}"
+            )
+        if os.geteuid() != 0:
+            raise BackupError("system backup operations require root privileges")
+        ensure_secure_system_directory(path.parent)
+        try:
+            status = path.lstat()
+        except FileNotFoundError:
+            return
+        if stat.S_ISLNK(status.st_mode) or not stat.S_ISREG(status.st_mode):
+            raise BackupError(f"system backup registry is not a regular file: {path}")
+        if status.st_uid != 0 or status.st_mode & 0o022:
+            raise BackupError(
+                f"system backup registry is not root-owned and private: {path}"
+            )
+
+
+def load_registry(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"version": REGISTRY_VERSION, "sessions": []}
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise BackupError(f"could not read backup registry: {error}") from error
+    if not isinstance(data, dict):
+        raise BackupError("backup registry must be a JSON object")
+    version = data.get("version")
+    if version != REGISTRY_VERSION:
+        raise BackupError(f"unsupported backup registry version: {version}")
+    sessions = data.get("sessions")
+    if not isinstance(sessions, list):
+        raise BackupError("backup registry has an invalid sessions list")
+    for session in sessions:
+        if not isinstance(session, dict):
+            raise BackupError("backup registry contains an invalid session")
+        if not isinstance(session.get("id"), str):
+            raise BackupError("backup registry contains a session without an ID")
+        if not isinstance(session.get("entries"), list):
+            raise BackupError("backup registry contains a session with invalid entries")
+    return data
+
+
+def write_registry(path: Path, registry: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", dir=path.parent
+    )
+    temporary_path = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as registry_file:
+            json.dump(registry, registry_file, indent=2, ensure_ascii=False)
+            registry_file.write("\n")
+            registry_file.flush()
+            os.fsync(registry_file.fileno())
+        os.chmod(temporary_path, 0o600)
+        os.replace(temporary_path, path)
+        directory_descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory_descriptor)
+        finally:
+            os.close(directory_descriptor)
+    finally:
+        try:
+            temporary_path.unlink()
+        except FileNotFoundError:
+            pass
+
+
+@contextlib.contextmanager
+def registry_lock(path: Path) -> Iterator[None]:
+    lock_path = path.with_name(f".{path.name}.lock")
+    descriptor = os.open(
+        lock_path,
+        os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0),
+        0o600,
+    )
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+        os.close(descriptor)
+
+
+def safe_destination(value: str) -> Path:
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        raise BackupError(f"destination must be absolute: {value}")
+    return Path(os.path.abspath(path))
+
+
+def file_digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def backup_destination(destination: Path, backup_path: Path) -> dict[str, Any]:
+    try:
+        stat_result = destination.lstat()
+    except FileNotFoundError:
+        return {
+            "existed": False,
+            "kind": "missing",
+        }
+
+    mode = stat.S_IMODE(stat_result.st_mode)
+    entry: dict[str, Any] = {
+        "existed": True,
+        "kind": "other",
+        "mode": mode,
+        "uid": stat_result.st_uid,
+        "gid": stat_result.st_gid,
+    }
+
+    if stat.S_ISLNK(stat_result.st_mode):
+        target = os.readlink(destination)
+        entry["kind"] = "symlink"
+        entry["target"] = target
+        backup_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            backup_path.unlink()
+        except FileNotFoundError:
+            pass
+        os.symlink(target, backup_path)
+    elif stat.S_ISREG(stat_result.st_mode):
+        entry["kind"] = "file"
+        backup_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(destination, backup_path)
+        entry["backup"] = str(backup_path)
+        entry["sha256"] = file_digest(backup_path)
+    elif stat.S_ISDIR(stat_result.st_mode):
+        entry["kind"] = "directory"
+        backup_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(destination, backup_path, symlinks=True)
+        entry["backup"] = str(backup_path)
+    else:
+        raise BackupError(f"unsupported file type: {destination}")
+
+    return entry
+
+
+def command_record(args: argparse.Namespace) -> int:
+    state_file = selected_state_file(args)
+    validate_state_file(state_file, args.scope)
+    validate_session_id(args.session_id, args.scope)
+    destination = safe_destination(args.destination)
+    if args.scope == "system" and str(destination) not in SYSTEM_ALLOWED_PATHS:
+        raise BackupError(f"refusing to record an unmanaged system path: {destination}")
+    registry = load_registry(state_file)
+    sessions = registry["sessions"]
+
+    session = next(
+        (item for item in sessions if item.get("id") == args.session_id),
+        None,
+    )
+    if session is None:
+        session = {
+            "id": args.session_id,
+            "created_at": now(),
+            "scope": args.scope,
+            "entries": [],
+        }
+        sessions.append(session)
+    elif session.get("scope") != args.scope:
+        raise BackupError("session ID is already registered with another scope")
+
+    entries = session.setdefault("entries", [])
+    if any(entry.get("destination") == str(destination) for entry in entries):
+        return 0
+
+    backup_root = (
+        state_file.parent
+        / "backups"
+        / args.session_id
+        / args.scope
+    )
+    backup_path = backup_root / f"{len(entries):03d}-{destination.name}"
+    had_previous_entry = any(
+        isinstance(existing_entry, dict)
+        and existing_entry.get("destination") == str(destination)
+        for existing_session in sessions
+        for existing_entry in existing_session.get("entries", [])
+    )
+    entry = backup_destination(destination, backup_path)
+    entry.update(
+        {
+            "destination": str(destination),
+            "scope": args.scope,
+            "baseline": not had_previous_entry,
+        }
+    )
+    if args.preserve_if_missing:
+        entry["preserve_if_missing"] = True
+    entries.append(entry)
+    write_registry(state_file, registry)
+    return 0
+
+
+def command_session(args: argparse.Namespace) -> int:
+    print(new_session_id(args.scope))
+    return 0
+
+
+def latest_entries(
+    registry: dict[str, Any], scope: str
+) -> list[dict[str, Any]]:
+    selected: dict[str, dict[str, Any]] = {}
+    sessions = sorted(
+        enumerate(registry.get("sessions", [])),
+        key=lambda item: (str(item[1].get("created_at", "")), item[0]),
+    )
+    for _, session in sessions:
+        for entry in session.get("entries", []):
+            if not isinstance(entry, dict):
+                continue
+            entry_scope = entry.get("scope", session.get("scope"))
+            if entry_scope != scope:
+                continue
+            destination = entry.get("destination")
+            if isinstance(destination, str):
+                selected[destination] = entry
+    return [
+        entry for entry in selected.values() if not entry.get("restored_at")
+    ]
+
+
+def baseline_entries(
+    registry: dict[str, Any], scope: str
+) -> list[dict[str, Any]]:
+    selected: dict[str, dict[str, Any]] = {}
+    sessions = sorted(
+        enumerate(registry.get("sessions", [])),
+        key=lambda item: (str(item[1].get("created_at", "")), item[0]),
+    )
+    for _, session in sessions:
+        for entry in session.get("entries", []):
+            if not isinstance(entry, dict):
+                continue
+            entry_scope = entry.get("scope", session.get("scope"))
+            if entry_scope != scope or not entry.get("baseline"):
+                continue
+            destination = entry.get("destination")
+            if isinstance(destination, str) and destination not in selected:
+                selected[destination] = entry
+    return [
+        entry for entry in selected.values() if not entry.get("restored_at")
+    ]
+
+
+def ensure_restore_path(scope: str, destination: Path) -> None:
+    if scope == "user":
+        home = Path.home().resolve()
+        destination_parent = destination.parent.resolve(strict=False)
+        try:
+            destination_parent.relative_to(home)
+        except ValueError as error:
+            raise BackupError(
+                f"refusing to restore a user path outside HOME: {destination}"
+            ) from error
+        return
+
+    if str(destination) not in SYSTEM_ALLOWED_PATHS:
+        raise BackupError(f"refusing to restore unmanaged system path: {destination}")
+
+
+def remove_managed_path(path: Path) -> None:
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return
+    if stat.S_ISDIR(mode) and not stat.S_ISLNK(mode):
+        raise BackupError(f"refusing to recursively remove an unrelated directory: {path}")
+    path.unlink()
+
+
+def verify_system_backup(path: Path) -> None:
+    try:
+        status = path.lstat()
+    except FileNotFoundError as error:
+        raise BackupError(f"backup file is missing: {path}") from error
+    if stat.S_ISLNK(status.st_mode) or not stat.S_ISREG(status.st_mode):
+        raise BackupError(f"system backup is not a regular file: {path}")
+    if status.st_uid != 0 or status.st_mode & 0o022:
+        raise BackupError(f"system backup is not root-owned and private: {path}")
+
+
+def stage_file_restore(
+    destination: Path,
+    backup_path: Path,
+    uid: int | None,
+    gid: int | None,
+    mode: int | None,
+) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{destination.name}.dla-restore-", dir=destination.parent
+    )
+    os.close(descriptor)
+    temporary_path = Path(temporary_name)
+    try:
+        temporary_path.unlink()
+        shutil.copy2(backup_path, temporary_path)
+        if isinstance(uid, int) and isinstance(gid, int) and os.geteuid() == 0:
+            os.chown(temporary_path, uid, gid)
+        if isinstance(mode, int):
+            os.chmod(temporary_path, mode)
+        os.replace(temporary_path, destination)
+    finally:
+        try:
+            temporary_path.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def stage_symlink_restore(
+    destination: Path,
+    target: str,
+    uid: int | None,
+    gid: int | None,
+) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = destination.parent / f".{destination.name}.dla-restore-link"
+    try:
+        temporary_path.unlink()
+    except FileNotFoundError:
+        pass
+    try:
+        os.symlink(target, temporary_path)
+        if isinstance(uid, int) and isinstance(gid, int) and os.geteuid() == 0:
+            os.chown(temporary_path, uid, gid, follow_symlinks=False)
+        os.replace(temporary_path, destination)
+    finally:
+        try:
+            temporary_path.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def stage_directory_restore(
+    destination: Path,
+    backup_path: Path,
+    uid: int | None,
+    gid: int | None,
+    mode: int | None,
+) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    staging_path = Path(
+        tempfile.mkdtemp(prefix=f".{destination.name}.dla-restore-", dir=destination.parent)
+    )
+    try:
+        shutil.rmtree(staging_path)
+        shutil.copytree(backup_path, staging_path, symlinks=True)
+        if isinstance(uid, int) and isinstance(gid, int) and os.geteuid() == 0:
+            os.chown(staging_path, uid, gid)
+        if isinstance(mode, int):
+            os.chmod(staging_path, mode)
+        if destination.exists() or destination.is_symlink():
+            displaced = destination.parent / f".{destination.name}.dla-old"
+            try:
+                displaced.unlink()
+            except FileNotFoundError:
+                pass
+            os.replace(destination, displaced)
+            try:
+                os.replace(staging_path, destination)
+            except OSError:
+                os.replace(displaced, destination)
+                raise
+            try:
+                if displaced.is_dir() and not displaced.is_symlink():
+                    shutil.rmtree(displaced)
+                else:
+                    displaced.unlink()
+            except FileNotFoundError:
+                pass
+        else:
+            os.replace(staging_path, destination)
+    finally:
+        if staging_path.exists():
+            shutil.rmtree(staging_path)
+
+
+def restore_entry(entry: dict[str, Any], scope: str, state_file: Path) -> bool:
+    destination = safe_destination(str(entry.get("destination", "")))
+    ensure_restore_path(scope, destination)
+    kind = entry.get("kind")
+    backup_value = entry.get("backup")
+
+    if not entry.get("existed"):
+        if not entry.get("preserve_if_missing"):
+            remove_managed_path(destination)
+        return True
+
+    if kind == "symlink":
+        target = entry.get("target")
+        if not isinstance(target, str):
+            raise BackupError(f"invalid symlink backup metadata: {destination}")
+        stage_symlink_restore(
+            destination,
+            target,
+            entry.get("uid"),
+            entry.get("gid"),
+        )
+        return True
+
+    if kind not in {"file", "directory"} or not isinstance(backup_value, str):
+        raise BackupError(f"invalid backup metadata: {destination}")
+
+    backup_path = Path(backup_value).absolute()
+    backup_root = (state_file.parent / "backups").resolve(strict=False)
+    try:
+        backup_path.resolve(strict=False).relative_to(backup_root)
+    except ValueError as error:
+        raise BackupError(f"backup path escapes the backup store: {backup_path}") from error
+    if not backup_path.exists():
+        raise BackupError(f"backup file is missing: {backup_path}")
+
+    if scope == "system":
+        verify_system_backup(backup_path)
+        expected_digest = entry.get("sha256")
+        if isinstance(expected_digest, str) and file_digest(backup_path) != expected_digest:
+            raise BackupError(f"system backup checksum mismatch: {backup_path}")
+
+    if kind == "file":
+        stage_file_restore(
+            destination,
+            backup_path,
+            entry.get("uid"),
+            entry.get("gid"),
+            entry.get("mode"),
+        )
+    else:
+        stage_directory_restore(
+            destination,
+            backup_path,
+            entry.get("uid"),
+            entry.get("gid"),
+            entry.get("mode"),
+        )
+    return True
+
+
+def command_restore(args: argparse.Namespace) -> int:
+    state_file = selected_state_file(args)
+    validate_state_file(state_file, args.scope)
+    registry = load_registry(state_file)
+    if args.baseline:
+        entries = baseline_entries(registry, args.scope)
+    else:
+        entries = latest_entries(registry, args.scope)
+    if not entries:
+        print(f"No {args.scope} backups to restore")
+        return 0
+
+    if args.dry_run:
+        for entry in entries:
+            if entry.get("existed"):
+                action = "restore"
+            elif entry.get("preserve_if_missing"):
+                action = "leave missing"
+            else:
+                action = "remove"
+            print(f"{action}: {entry.get('destination')}")
+        return 0
+
+    restored = 0
+    for entry in entries:
+        restore_entry(entry, args.scope, state_file)
+        entry["restored_at"] = now()
+        restored += 1
+        write_registry(state_file, registry)
+
+    print(f"Restored {restored} {args.scope} path(s)")
+    return 0
+
+
+def command_has_scope(args: argparse.Namespace) -> int:
+    state_file = selected_state_file(args)
+    validate_state_file(state_file, args.scope)
+    registry = load_registry(state_file)
+    entries = latest_entries(registry, args.scope)
+    print("yes" if entries else "no")
+    return 0
+
+
+def command_list(args: argparse.Namespace) -> int:
+    state_file = selected_state_file(args)
+    validate_state_file(state_file, args.scope)
+    registry = load_registry(state_file)
+    for session in registry.get("sessions", []):
+        entries = session.get("entries", [])
+        print(
+            f"{session.get('id', 'unknown')} "
+            f"{session.get('created_at', 'unknown')} "
+            f"({len(entries)} entries)"
+        )
+        for entry in entries:
+            state = "restored" if entry.get("restored_at") else "available"
+            print(f"  {state}: {entry.get('destination')}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser()
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    record = subparsers.add_parser("record")
+    record.add_argument("--state-file")
+    record.add_argument("--destination", required=True)
+    record.add_argument("--session-id", required=True)
+    record.add_argument("--scope", required=True, choices=["user", "system"])
+    record.add_argument("--preserve-if-missing", action="store_true")
+    record.set_defaults(handler=command_record)
+
+    session = subparsers.add_parser("session")
+    session.add_argument("--scope", required=True, choices=["user", "system"])
+    session.set_defaults(handler=command_session)
+
+    restore = subparsers.add_parser("restore")
+    restore.add_argument("--state-file")
+    restore.add_argument("--scope", required=True, choices=["user", "system"])
+    restore.add_argument("--dry-run", action="store_true")
+    restore.add_argument("--baseline", action="store_true")
+    restore.set_defaults(handler=command_restore)
+
+    has_scope = subparsers.add_parser("has-scope")
+    has_scope.add_argument("--state-file")
+    has_scope.add_argument("--scope", required=True, choices=["user", "system"])
+    has_scope.set_defaults(handler=command_has_scope)
+
+    list_parser = subparsers.add_parser("list")
+    list_parser.add_argument("--state-file")
+    list_parser.add_argument("--scope", required=True, choices=["user", "system"])
+    list_parser.set_defaults(handler=command_list)
+    return parser
+
+
+def main(argv: list[str]) -> int:
+    args = build_parser().parse_args(argv)
+    state_file = selected_state_file(args)
+    try:
+        if args.command == "session":
+            return int(args.handler(args))
+        validate_state_file(state_file, args.scope)
+        if args.scope == "user":
+            state_file.parent.mkdir(parents=True, exist_ok=True)
+        with registry_lock(state_file):
+            return int(args.handler(args))
+    except BackupError as error:
+        print(f"{PROGRAM}: error: {error}", file=sys.stderr)
+        return 1
+    except OSError as error:
+        print(f"{PROGRAM}: error: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

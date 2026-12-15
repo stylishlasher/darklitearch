@@ -17,6 +17,10 @@ done
 repo_root="$(cd "$(dirname "$script_path")/../.." && pwd)"
 profile_template="$repo_root/default/firefox/profile/webapp"
 policy_source="$repo_root/default/firefox/policies.json"
+backup_helper="$repo_root/bin/dla-backup"
+backup_state="${DLA_BACKUP_STATE:-$HOME/.local/state/darklitearch/backups.json}"
+backup_user_session="${DLA_USER_BACKUP_SESSION_ID:-$($backup_helper session --scope user)}"
+export DLA_USER_BACKUP_SESSION_ID="$backup_user_session"
 
 profiles_ini=""
 profile_root=""
@@ -26,6 +30,11 @@ profile_relative=""
 profile_default=""
 resolved_profile_path=""
 lock_directory=""
+profile_created_by_dla=false
+created_profile_path=""
+expected_profile_path="${DLA_EXPECTED_PROFILE_PATH:-}"
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/darklitearch"
+profile_manifest="$state_dir/firefox.json"
 
 usage() {
   cat <<'EOF'
@@ -43,6 +52,20 @@ die() {
   exit 1
 }
 
+backup_user_destination() {
+  local destination="$1"
+  shift
+  if [[ "${DLA_SKIP_BACKUP:-0}" == "1" ]]; then
+    return
+  fi
+  "$backup_helper" record \
+    --state-file "$backup_state" \
+    --session-id "$backup_user_session" \
+    --scope user \
+    --destination "$destination" \
+    "$@"
+}
+
 [[ -n "${HOME:-}" ]] || die "HOME must be set"
 
 cleanup() {
@@ -56,7 +79,8 @@ acquire_profile_lock() {
   local lock_base="${XDG_RUNTIME_DIR:-}"
   if [[ "$lock_base" != /* || ! -d "$lock_base" || ! -w "$lock_base" ]]; then
     lock_base="$HOME/.cache"
-    mkdir -p -m700 -- "$lock_base" 2>/dev/null || true
+    mkdir -p -- "$lock_base" 2>/dev/null || true
+    chmod 700 -- "$lock_base" 2>/dev/null || true
   fi
 
   lock_directory="$lock_base/dla-firefox-profile-${UID}.lock"
@@ -74,6 +98,13 @@ profile_ini_candidates() {
   printf '%s\n' \
     "$HOME/.mozilla/firefox/profiles.ini" \
     "$xdg_config_home/mozilla/firefox/profiles.ini"
+}
+
+backup_profile_registries() {
+  local candidate
+  while IFS= read -r candidate; do
+    backup_user_destination "$candidate" --preserve-if-missing
+  done < <(profile_ini_candidates)
 }
 
 active_profiles_ini() {
@@ -226,11 +257,12 @@ create_profile() {
   local attempt
   local status
 
+  profile_created_by_dla=false
   if find_profile; then
     resolve_profile_path
     [[ -d "$resolved_profile_path" ]] || \
       die "Firefox profile '$profile_name' is registered but its directory is missing"
-    printf '%s\n' "$resolved_profile_path"
+    created_profile_path="$resolved_profile_path"
     return
   else
     status=$?
@@ -250,8 +282,9 @@ create_profile() {
     if find_profile; then
       resolve_profile_path
       if [[ -d "$resolved_profile_path" ]]; then
+        profile_created_by_dla=true
         rm -f -- "$profile_log"
-        printf '%s\n' "$resolved_profile_path"
+        created_profile_path="$resolved_profile_path"
         return
       fi
     else
@@ -279,28 +312,71 @@ install_profile_files() {
     die "the Firefox webapp profile is in use; close Firefox first"
   fi
 
-  install -Dm644 "$profile_template/user.js" "$profile_path/user.js"
-  install -Dm644 "$profile_template/chrome/userChrome.css" \
+  backup_user_destination "$profile_path/user.js"
+  backup_user_destination "$profile_path/chrome/userChrome.css"
+
+  install -D -m 0644 -T "$profile_template/user.js" "$profile_path/user.js"
+  install -D -m 0644 -T "$profile_template/chrome/userChrome.css" \
     "$profile_path/chrome/userChrome.css"
 }
 
 install_system_policies() {
   [[ -r "$policy_source" ]] || die "Firefox policy file not found: $policy_source"
 
+  local system_installer="$repo_root/install/config/firefox.sh"
   if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
-    install -Dm644 "$policy_source" "$policy_destination"
+    "$system_installer"
   else
     command -v sudo >/dev/null 2>&1 || die "sudo is required to install Firefox policies"
-    sudo -- install -Dm644 "$policy_source" "$policy_destination"
+    sudo "$system_installer"
   fi
+}
+
+write_profile_manifest() {
+  local profile_path="$1"
+  local created="$2"
+
+  install -d -m 700 "$state_dir"
+  python3 - "$profile_manifest" "$profile_path" "$created" <<'PY'
+import datetime as dt
+import json
+import os
+import pathlib
+import sys
+import tempfile
+
+path = pathlib.Path(sys.argv[1])
+data = {
+    "version": 1,
+    "profile_name": "webapp",
+    "profile_path": str(pathlib.Path(sys.argv[2]).resolve()),
+    "created_by_darklitearch": sys.argv[3] == "true",
+    "updated_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+}
+descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+try:
+    with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+        json.dump(data, output, indent=2)
+        output.write("\n")
+    os.chmod(temporary_name, 0o600)
+    os.replace(temporary_name, path)
+finally:
+    try:
+        os.unlink(temporary_name)
+    except FileNotFoundError:
+        pass
+PY
 }
 
 install_webapp_profile() {
   local profile_path
 
   acquire_profile_lock
-  profile_path="$(create_profile)"
+  backup_profile_registries
+  create_profile
+  profile_path="$created_profile_path"
   install_profile_files "$profile_path"
+  write_profile_manifest "$profile_path" "$profile_created_by_dla"
   printf 'Firefox webapp profile: %s\n' "$profile_path"
 }
 
@@ -344,11 +420,20 @@ remove_profile_entry() {
   mv -f -- "$temporary_file" "$profiles_ini"
 }
 
+remove_empty_profile_registry() {
+  if [[ -f "$profiles_ini" ]] && \
+    ! grep -Eq '^[[:space:]]*\[[^]]+\][[:space:]]*$' "$profiles_ini"; then
+    rm -f -- "$profiles_ini"
+  fi
+}
+
 remove_webapp_profile() {
   local status
   local profile_dir
   local profile_real
   local profile_root_real
+  local expected_real
+  local current_real
 
   if find_profile; then
     :
@@ -364,6 +449,14 @@ remove_webapp_profile() {
   acquire_profile_lock
   resolve_profile_path
   profile_dir="$resolved_profile_path"
+
+  if [[ -n "$expected_profile_path" ]]; then
+    command -v realpath >/dev/null 2>&1 || die "realpath is required for safe profile removal"
+    expected_real="$(realpath -m -- "$expected_profile_path")"
+    current_real="$(realpath -m -- "$profile_dir")"
+    [[ "$current_real" == "$expected_real" ]] || \
+      die "the registered webapp profile no longer matches the managed profile"
+  fi
 
   [[ "$profile_default" != "1" ]] || die "refusing to remove the default Firefox profile"
   if grep -Fqx "Default=$profile_path_value" "$profiles_ini" || \
@@ -386,13 +479,15 @@ remove_webapp_profile() {
       *) die "refusing to remove a Firefox profile outside $profile_root" ;;
     esac
 
-    cp -p -- "$profiles_ini" "$profiles_ini.dla-backup"
+    backup_user_destination "$profiles_ini"
     remove_profile_entry
     rm -rf --one-file-system -- "$profile_real"
+    remove_empty_profile_registry
     printf 'Removed Firefox webapp profile: %s\n' "$profile_real"
   else
-    cp -p -- "$profiles_ini" "$profiles_ini.dla-backup"
+    backup_user_destination "$profiles_ini"
     remove_profile_entry
+    remove_empty_profile_registry
     printf 'Removed Firefox webapp profile registration: %s\n' "$profile_dir"
   fi
 }
@@ -406,8 +501,10 @@ fi
 case "$command_name" in
   install)
     install_webapp_profile
-    install_system_policies
-    printf 'Installed Firefox policies at %s\n' "$policy_destination"
+    if [[ "${DLA_SKIP_POLICY:-0}" != "1" ]]; then
+      install_system_policies
+      printf 'Installed Firefox policies at %s\n' "$policy_destination"
+    fi
     ;;
   list)
     list_webapp_profile

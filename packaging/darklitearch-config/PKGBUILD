@@ -1,0 +1,102 @@
+# Maintainer: stylishlasher <nsolovenko2@gmail.com>
+pkgname=darklitearch-config
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="DarkLiteArch SwayFX desktop configuration and user tools"
+arch=('any')
+license=('AGPL-3.0-only')
+depends=(
+  'bitwarden'
+  'bitwarden-cli'
+  'blueman'
+  'brightnessctl'
+  'cliphist'
+  'fastfetch'
+  'firefox'
+  'foot'
+  'fuzzel'
+  'greetd-tuigreet'
+  'grim'
+  'librsvg'
+  'mako'
+  'matugen'
+  'network-manager-applet'
+  'networkmanager'
+  'pavucontrol'
+  'pipewire-pulse'
+  'polkit'
+  'python-rich'
+  'slurp'
+  'sudo'
+  'swayfx'
+  'swayidle'
+  'swaylock-effects'
+  'waybar'
+  'wl-clipboard'
+  'wireplumber'
+  'xdg-desktop-portal'
+  'xdg-desktop-portal-gtk'
+  'xdg-desktop-portal-wlr'
+  'xdg-terminal-exec'
+  'yazi'
+)
+source=()
+sha256sums=()
+
+package() {
+  local source_dir="$startdir/../.."
+  local share_dir="$pkgdir/usr/share/darklitearch"
+
+  install -d -m 0755 "$share_dir"
+  cp -a "$source_dir/bin" "$share_dir/"
+  cp -a "$source_dir/config" "$share_dir/"
+  cp -a "$source_dir/default" "$share_dir/"
+  cp -a "$source_dir/install" "$share_dir/"
+  cp -a "$source_dir/manual" "$share_dir/"
+  cp -a "$source_dir/scripts" "$share_dir/"
+  cp -a "$source_dir/themes" "$share_dir/"
+  install -D -m 0644 -T "$source_dir/LICENSE" "$share_dir/LICENSE"
+  install -D -m 0644 -T "$source_dir/logo.svg" "$share_dir/logo.svg"
+  install -D -m 0644 -T "$source_dir/logo.txt" "$share_dir/logo.txt"
+  install -D -m 0644 -T "$source_dir/icon.txt" "$share_dir/icon.txt"
+  install -D -m 0644 -T "$source_dir/version" "$share_dir/version"
+
+  local command_path
+  install -d -m 0755 "$pkgdir/usr/bin"
+  for command_path in "$share_dir"/bin/dla*; do
+    ln -s "/usr/share/darklitearch/bin/$(basename "$command_path")" \
+      "$pkgdir/usr/bin/$(basename "$command_path")"
+  done
+
+  # /etc/sway/config is owned by the swayfx package. DarkLiteArch ships its
+  # managed configuration in /usr/share and installs it into each user's
+  # XDG config directory.
+  install -D -m 0644 -T "$source_dir/config/sway/theme.conf" "$pkgdir/etc/sway/theme.conf"
+  install -D -m 0644 -T "$source_dir/config/waybar/config.json" "$pkgdir/etc/waybar/config.json"
+  install -D -m 0644 -T "$source_dir/config/waybar/config-minimal.json" "$pkgdir/etc/waybar/config-minimal.json"
+  install -D -m 0644 -T "$source_dir/config/waybar/config-extended.json" "$pkgdir/etc/waybar/config-extended.json"
+  install -D -m 0644 -T "$source_dir/config/waybar/style.css" "$pkgdir/etc/waybar/style.css"
+  install -D -m 0644 -T "$source_dir/config/fuzzel/fuzzel.conf" "$pkgdir/etc/fuzzel/fuzzel.conf"
+  install -D -m 0644 -T "$source_dir/config/foot/foot.ini" "$pkgdir/etc/foot/foot.ini"
+  install -D -m 0644 -T "$source_dir/config/mako/config" "$pkgdir/etc/mako/config"
+  install -D -m 0644 -T "$source_dir/config/swaylock/config" "$pkgdir/etc/swaylock/config"
+  install -D -m 0644 -T "$source_dir/config/swayidle/config" "$pkgdir/etc/swayidle/config"
+  install -D -m 0644 -T "$source_dir/config/xdg-terminal-exec/list" "$pkgdir/etc/xdg-terminal-exec/list"
+  install -D -m 0644 -T "$source_dir/config/environment.d/90-darklitearch.conf" \
+    "$pkgdir/etc/environment.d/90-darklitearch.conf"
+
+  # /etc/greetd/config.toml is owned by greetd. The managed default remains
+  # under /usr/share and is applied by the installer or live customization.
+  install -D -m 0644 -T "$source_dir/default/wayland-sessions/darklitearch.desktop" \
+    "$pkgdir/usr/share/wayland-sessions/darklitearch.desktop"
+  install -D -m 0644 -T "$source_dir/default/firefox/policies.json" \
+    "$pkgdir/usr/lib/firefox/distribution/policies.json"
+
+  install -D -m 0644 -T "$source_dir/logo.svg" \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/darklitearch.svg"
+  local size
+  for size in 16 24 32 48 64 128 256 512; do
+    install -D -m 0644 -T "$source_dir/icons/${size}x${size}.png" \
+      "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/darklitearch.png"
+  done
+}

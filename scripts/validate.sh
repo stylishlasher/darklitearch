@@ -6,14 +6,20 @@ cd "$root_dir"
 
 mapfile -d '' shell_files < <(
   {
-    find bin config default install scripts test -type f -name '*.sh' \
-      -not -path '*/.git/*' -print0 2>/dev/null
+    find . -type f -name '*.sh' \
+      -not -path './.git/*' -not -path './out/*' -not -path './work/*' \
+      -print0 2>/dev/null
     while IFS= read -r -d '' candidate; do
       first_line="$(head -n 1 -- "$candidate" 2>/dev/null || true)"
       case "$first_line" in
         *bash*|*/sh\ *) printf '%s\0' "$candidate" ;;
       esac
-    done < <(find bin -type f -perm -u+x -print0 2>/dev/null)
+    done < <(
+      {
+        find bin -type f -perm -u+x -print0 2>/dev/null
+        find . -maxdepth 1 -type f -perm -u+x -print0 2>/dev/null
+      }
+    )
   } | sort -zu
 )
 
@@ -54,6 +60,73 @@ mapfile -d '' python_files < <(
 
 python3 -m py_compile "${python_files[@]}"
 python3 -m unittest discover -s test -p 'test_*.py'
+
+[[ -x bin/dla-backup && -x bin/dla-uninstall ]] || {
+  printf 'error: backup and uninstall helpers must be executable\n' >&2
+  exit 1
+}
+grep -q 'uninstall)' bin/dla || {
+  printf 'error: bin/dla does not expose the uninstall command\n' >&2
+  exit 1
+}
+if grep -Eq '^(base-devel|git)$' install/packages/dla-desktop.packages; then
+  printf 'error: build-only packages must not be permanent desktop dependencies\n' >&2
+  exit 1
+fi
+grep -q 'temporary_build_packages=(base-devel git)' install/packages.sh || {
+  printf 'error: install/packages.sh does not manage temporary build dependencies\n' >&2
+  exit 1
+}
+
+for iso_file in \
+  Dockerfile \
+  build-iso.sh \
+  test-qemu.sh \
+  iso/profiles/releng/profiledef.sh \
+  iso/profiles/releng/pacman.conf \
+  iso/profiles/releng/packages.x86_64 \
+  iso/profiles/releng/bootstrap_packages \
+  iso/profiles/releng/airootfs/root/customize_airootfs.sh \
+  packaging/darklitearch-config/PKGBUILD; do
+  [[ -s "$iso_file" ]] || {
+    printf 'error: missing ISO build file: %s\n' "$iso_file" >&2
+    exit 1
+  }
+done
+
+[[ -x install.sh ]] || {
+  printf 'error: the root quick installer must be executable\n' >&2
+  exit 1
+}
+[[ -s .github/workflows/pages.yml ]] || {
+  printf 'error: the GitHub Pages workflow is missing\n' >&2
+  exit 1
+}
+for website_file in \
+  website/darklitearch.html \
+  website/logo.svg \
+  docs/index.html \
+  docs/logo.svg \
+  docs/.nojekyll; do
+  [[ -e "$website_file" ]] || {
+    printf 'error: missing website file: %s\n' "$website_file" >&2
+    exit 1
+  }
+done
+python3 - <<'PY'
+from pathlib import Path
+
+for source, deployed in (
+    (Path("website/darklitearch.html"), Path("docs/index.html")),
+    (Path("website/logo.svg"), Path("docs/logo.svg")),
+):
+    if source.read_bytes() != deployed.read_bytes():
+        raise SystemExit(f"error: deployed website file differs from source: {deployed}")
+PY
+grep -q 'actions/deploy-pages@' .github/workflows/pages.yml || {
+  printf 'error: the Pages workflow does not deploy with actions/deploy-pages\n' >&2
+  exit 1
+}
 
 expected_themes=(
   catppuccin-mocha
@@ -101,6 +174,71 @@ for theme in "${expected_themes[@]}"; do
     fuzzel --check-config --config "$theme_dir/fuzzel.conf"
   fi
 done
+
+python3 - <<'PY'
+from html.parser import HTMLParser
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+
+class SiteParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.ids: set[str] = set()
+        self.references: list[tuple[str, str]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        values = dict(attrs)
+        if values.get("id"):
+            self.ids.add(str(values["id"]))
+        for attribute in ("href", "src"):
+            value = values.get(attribute)
+            if value:
+                self.references.append((attribute, value))
+
+
+site = Path("docs/index.html")
+parser = SiteParser()
+parser.feed(site.read_text(encoding="utf-8"))
+manual_url = "https://github.com/stylishlasher/darklitearch/tree/main/manual"
+if manual_url not in site.read_text(encoding="utf-8"):
+    raise SystemExit("error: the website does not link to the repository manual")
+
+for attribute, reference in parser.references:
+    parts = urlsplit(reference)
+    if parts.scheme or parts.netloc:
+        continue
+    if parts.path:
+        target = (site.parent / unquote(parts.path)).resolve()
+        if not target.exists():
+            raise SystemExit(
+                f"error: broken website {attribute} target in {site}: {reference}"
+            )
+    if parts.fragment and parts.fragment not in parser.ids:
+        raise SystemExit(
+            f"error: broken website anchor in {site}: {reference}"
+        )
+PY
+
+python3 - <<'PY'
+import re
+from pathlib import Path
+
+documentation = [Path("README.md"), *sorted(Path("manual").glob("*.md"))]
+link_pattern = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
+for document in documentation:
+    text = document.read_text(encoding="utf-8")
+    for target in link_pattern.findall(text):
+        target = target.strip().split()[0].strip("<>")
+        if not target or target.startswith(("#", "http://", "https://", "mailto:")):
+            continue
+        path_text = target.split("#", 1)[0]
+        if not path_text:
+            continue
+        resolved = (document.parent / path_text).resolve()
+        if not resolved.exists():
+            raise SystemExit(f"error: broken documentation link in {document}: {target}")
+PY
 
 python3 - <<'PY'
 import json

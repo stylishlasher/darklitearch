@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>darklitearch</title>
+<meta name="description" content="DarkLiteArch — лёгкий дистрибутив на Arch Linux с SwayFX, Waybar, Fuzzel, Firefox и Matugen. Есть быстрая установка, восемь единых тем и подробное руководство.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Onest:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{
+  color-scheme:dark;
+  --bg:#1f1f28;--fg:#dcd7ba;--a:#7e9cd8;--b:#e6c384;--c:#98bb6c;
+  --mut:color-mix(in srgb,var(--fg) 55%,var(--bg));
+  --glass:color-mix(in srgb,var(--fg) 6%,transparent);
+  --line:color-mix(in srgb,var(--fg) 14%,transparent);
+  --mono:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;
+  --sans:"Onest",system-ui,-apple-system,"Segoe UI",sans-serif;
+  box-sizing:border-box;
+  padding-top:env(safe-area-inset-top,0px);
+  padding-bottom:env(safe-area-inset-bottom,0px);
+}
+*,*::before,*::after{box-sizing:inherit}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{
+  margin:0;background:var(--bg);color:var(--fg);font:400 17px/1.6 var(--sans);
+  transition:background-color .35s,color .35s;
+  background-image:
+    radial-gradient(60vw 50vh at 85% -5%,color-mix(in srgb,var(--a) 22%,transparent),transparent 70%),
+    radial-gradient(45vw 45vh at -5% 60%,color-mix(in srgb,var(--b) 14%,transparent),transparent 70%);
+  background-attachment:fixed;
+}
+a{color:var(--a);text-underline-offset:3px}
+a:hover{color:var(--b)}
+:focus-visible{outline:2px solid var(--b);outline-offset:3px}
+.wrap{max-width:1040px;margin:0 auto;padding:0 24px}
+.glass{
+  background:var(--glass);border:1px solid var(--line);border-radius:10px;
+  -webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);
+}
+code,pre,.mono{font-family:var(--mono)}
+header.top{display:flex;justify-content:space-between;align-items:baseline;padding:22px 0;font-family:var(--mono);font-size:15px}
+header.top b{font-weight:600}
+header.top .brand{display:flex;align-items:center;gap:10px;color:inherit;text-decoration:none}
+header.top .brand img{display:block;width:36px;height:36px;border-radius:8px}
+header.top nav{display:flex;gap:22px}
+header.top nav a{color:var(--mut);text-decoration:none}
+header.top nav a:hover{color:var(--fg)}
+
+.hero{padding:9vh 0 72px}
+h1{
+  font:600 clamp(40px,10.5vw,112px)/1 var(--mono);letter-spacing:-.045em;margin:0 0 28px;
+  overflow-wrap:anywhere;
+}
+.hero p.lead{max-width:34em;font-size:20px;color:var(--fg);margin:0 0 36px}
+.cmd{display:flex;align-items:stretch;max-width:720px;margin-bottom:18px}
+.cmd code{flex:1;padding:14px 18px;font-size:14px;overflow-x:auto;white-space:nowrap;color:var(--c)}
+.cmd code::before{content:"$ ";color:var(--mut)}
+.cmd button{
+  font:500 14px var(--mono);color:var(--bg);background:var(--a);border:0;border-radius:0 9px 9px 0;
+  padding:0 20px;cursor:pointer;min-width:132px
+}
+.cmd button:hover{background:var(--b)}
+.hero .links{display:flex;gap:20px;font-size:16px;margin-bottom:56px}
+dl.facts{display:grid;grid-template-columns:max-content 1fr;gap:6px 28px;padding:18px 22px;margin:0;max-width:460px;font:400 14px/1.5 var(--mono)}
+dl.facts dt{color:var(--mut)}dl.facts dd{margin:0}
+
+section{padding:72px 0;border-top:1px solid var(--line)}
+h2{font:600 clamp(26px,4vw,38px)/1.15 var(--mono);letter-spacing:-.03em;margin:0 0 18px}
+.intro{max-width:36em;color:var(--mut);margin:0 0 40px}
+
+/* themes */
+.themes{display:grid;grid-template-columns:260px 1fr;gap:28px;align-items:start}
+.tlist{display:flex;flex-direction:column;padding:8px}
+.tlist button{
+  display:flex;align-items:center;gap:12px;text-align:left;font:400 15px var(--mono);color:var(--fg);
+  background:none;border:0;border-radius:6px;padding:9px 12px;cursor:pointer
+}
+.tlist button:hover{background:var(--glass)}
+.tlist button[aria-pressed="true"]{background:color-mix(in srgb,var(--a) 20%,transparent)}
+.sw{display:inline-flex}
+.sw i{width:12px;height:12px;border-radius:50%;margin-right:-3px;border:1px solid var(--bg)}
+.tview{padding:26px 28px}
+.tview h3{font:600 22px var(--mono);margin:0 0 6px}
+.tview p{margin:0 0 22px;color:var(--mut);max-width:34em}
+.tokens{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.tok{display:flex;align-items:center;gap:10px;font:400 13px var(--mono);padding:8px 10px;border:1px solid var(--line);border-radius:6px}
+.tok i{width:22px;height:22px;border-radius:4px;flex:none;border:1px solid var(--line)}
+.tview .note{margin:22px 0 0;font-size:14px}
+
+/* compare */
+.tablewrap{overflow-x:auto}
+table{width:100%;min-width:560px;border-collapse:collapse;font-size:16px}
+th,td{text-align:left;padding:14px 18px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font:600 15px var(--mono)}
+td:first-child{color:var(--mut);width:30%}
+tr:last-child td{border-bottom:0}
+td.us{color:var(--c)}
+.fine{font-size:14px;color:var(--mut);margin:14px 0 0}
+
+/* tools: deliberately uneven */
+.tools{display:grid;grid-template-columns:1.25fr 1fr;gap:28px}
+.tools>div{padding:26px 28px}
+.tools h3{font:600 20px var(--mono);margin:0 0 10px}
+.tools p{margin:0 0 14px}
+.tools .span{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:28px}
+pre{margin:0;font-size:14px;line-height:1.7;overflow-x:auto;color:var(--fg)}
+pre .k{color:var(--a)}pre .m{color:var(--mut)}
+.list{margin:0;padding-left:1.1em;color:var(--fg)}
+.list li{margin-bottom:6px}
+
+footer{padding:56px 0 72px;border-top:1px solid var(--line);color:var(--mut);font-size:15px}
+footer .row{display:flex;flex-wrap:wrap;gap:12px 28px;margin-bottom:14px;font-size:16px}
+
+@media (max-width:760px){
+  .themes,.tools,.tools .span{grid-template-columns:1fr}
+  .tlist{flex-direction:row;flex-wrap:wrap}
+  header.top nav{gap:14px}
+  .cmd button{min-width:104px}
+}
+@media (prefers-reduced-motion:reduce){body{transition:none}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <a class="brand" href="./" aria-label="DarkLiteArch — на главную"><img src="logo.svg" width="36" height="36" alt="Логотип DarkLiteArch"><b>darklitearch</b></a>
+    <nav><a href="#themes">Темы</a><a href="#omarchy">Omarchy</a><a href="#tools">Утилиты</a><a href="https://github.com/stylishlasher/darklitearch">GitHub</a></nav>
+  </header>
+
+  <div class="hero">
+    <h1>darklitearch</h1>
+    <p class="lead">Лёгкий дистрибутив на Arch Linux, форк Omarchy. Без проприетарных сервисов, лишних демонов и тяжёлых зависимостей: Sway с блюром, терминал, лаунчер и один набор цветов на всё.</p>
+    <div class="cmd glass">
+      <code id="cmd">curl -fsSL https://raw.githubusercontent.com/stylishlasher/darklitearch/main/install.sh | bash</code>
+      <button id="copy" type="button">Копировать</button>
+    </div>
+    <div class="links">
+      <a href="https://github.com/stylishlasher/darklitearch/releases">Live/Installer ISO</a>
+      <a href="https://github.com/stylishlasher/darklitearch/tree/main/manual">Документация</a>
+    </div>
+    <dl class="facts glass">
+      <dt>база</dt><dd>Arch Linux</dd>
+      <dt>форк</dt><dd>Omarchy</dd>
+      <dt>лицензия</dt><dd>GNU AGPL v3</dd>
+      <dt>автор</dt><dd>stylishlasher</dd>
+    </dl>
+  </div>
+
+  <section id="themes">
+    <h2>Выберите тему, страница перекрасится</h2>
+    <p class="intro">В системе восемь готовых тем. Нажмите любую: цвета этого сайта поменяются так же, как меняются Sway, Waybar, Foot, Fuzzel и Mako.</p>
+    <div class="themes">
+      <div class="tlist glass" id="tlist" role="group" aria-label="Темы"></div>
+      <div class="tview glass" aria-live="polite">
+        <h3 id="tname"></h3>
+        <p>Палитра из семи оттенков уходит во все компоненты сразу. Параметры блюра и прозрачности подбираются под тему.</p>
+        <div class="tokens" id="tokens"></div>
+        <p class="note">Своя палитра: Matugen берёт цвета из любых обоев и собирает её для всех компонентов, вместе с настройками блюра.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="omarchy">
+    <h2>Чем отличается от Omarchy</h2>
+    <p class="intro">База общая, расходятся выбор компонентов и отношение к лишнему.</p>
+    <div class="tablewrap glass">
+      <table>
+        <thead><tr><th></th><th>Omarchy</th><th>darklitearch</th></tr></thead>
+        <tbody>
+          <tr><td>Композитор</td><td>Штатный desktop-комплект</td><td class="us">SwayFX: блюр, скругления, тени</td></tr>
+          <tr><td>Лаунчер</td><td>Walker</td><td class="us">Fuzzel с калькулятором, поиском и буфером</td></tr>
+          <tr><td>Браузер</td><td>Chromium</td><td class="us">Firefox с жёсткими политиками</td></tr>
+          <tr><td>Пароли</td><td>1Password</td><td class="us">Bitwarden</td></tr>
+          <tr><td>Сторонние сервисы</td><td>Есть в комплекте</td><td class="us">Вычищены</td></tr>
+          <tr><td>Лицензия</td><td>MIT</td><td class="us">GNU AGPL v3</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="fine">Сравнение составлено по состоянию Omarchy на момент написания, сверяйтесь с его репозиторием.</p>
+  </section>
+
+  <section id="tools">
+    <h2>Что внутри</h2>
+    <p class="intro">Три инструмента, которыми вы будете пользоваться каждый день.</p>
+    <div class="tools">
+      <div class="glass">
+        <h3>dla</h3>
+        <p>Одна утилита для установки и обслуживания. Перед изменениями делает бэкап, поэтому всё можно вернуть как было. yay-bin собирается автоматически, а сборочные пакеты после установки удаляются.</p>
+<pre><span class="m"># поставить</span>
+<span class="k">dla</span>
+<span class="m"># открыть TUI</span>
+<span class="k">dla</span> gui
+<span class="m"># откатить всё</span>
+<span class="k">dla</span> uninstall</pre>
+      </div>
+      <div class="glass">
+        <h3>Fuzzel как центр управления</h3>
+        <ul class="list">
+          <li>калькулятор, результат копируется в буфер</li>
+          <li>вопрос с префиксом уходит в DuckDuckGo, спам-домены отфильтрованы</li>
+          <li>запуск команд</li>
+          <li>история буфера через cliphist</li>
+          <li>выбор эмодзи</li>
+        </ul>
+      </div>
+      <div class="span">
+        <div class="glass">
+          <h3>TUI без заливки фона</h3>
+          <p>Консольная панель в духе btop и htop на Python Rich. Фон не закрашивается, поэтому прозрачность терминала остаётся на месте. Здесь меняют тему, блюр, сеть, Bluetooth и звук.</p>
+        </div>
+        <div class="glass">
+          <h3>Приватность по умолчанию</h3>
+          <p>Firefox с DuckDuckGo, uBlock Origin, Privacy Badger, SponsorBlock и Dark Reader, без телеметрии и виджетов. Веб-приложения живут в отдельном изолированном профиле. Пароли хранит Bitwarden.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <div class="row">
+      <a href="https://github.com/stylishlasher/darklitearch">Исходный код на GitHub</a>
+      <a href="https://github.com/stylishlasher/darklitearch/tree/main/manual">Документация</a>
+      <a href="https://www.gnu.org/licenses/agpl-3.0.html">AGPL v3</a>
+    </div>
+    <div>darklitearch, автор stylishlasher. Основан на Omarchy.</div>
+  </footer>
+</div>
+
+<script>
+(function(){
+  var T=[
+    ["Catppuccin Mocha","#1e1e2e","#cdd6f4","#cba6f7","#89b4fa","#a6e3a1"],
+    ["Gruvbox Dark","#282828","#ebdbb2","#fabd2f","#fb4934","#b8bb26"],
+    ["Nord","#2e3440","#d8dee9","#88c0d0","#81a1c1","#a3be8c"],
+    ["Rose Pine","#191724","#e0def4","#c4a7e7","#ebbcba","#9ccfd8"],
+    ["Kanagawa","#1f1f28","#dcd7ba","#7e9cd8","#e6c384","#98bb6c"],
+    ["Tokyo Night","#1a1b26","#c0caf5","#7aa2f7","#bb9af7","#9ece6a"],
+    ["Everforest","#2d353b","#d3c6aa","#a7c080","#e69875","#7fbbb3"],
+    ["Dracula","#282a36","#f8f8f2","#bd93f9","#ff79c6","#50fa7b"]
+  ];
+  var names=["фон","текст","акцент","второй","третий"];
+  var list=document.getElementById("tlist"),tokens=document.getElementById("tokens"),tname=document.getElementById("tname");
+  var root=document.documentElement,btns=[];
+  function apply(i){
+    var t=T[i],s=root.style;
+    s.setProperty("--bg",t[1]);s.setProperty("--fg",t[2]);
+    s.setProperty("--a",t[3]);s.setProperty("--b",t[4]);s.setProperty("--c",t[5]);
+    tname.textContent=t[0];
+    tokens.innerHTML="";
+    for(var k=1;k<=5;k++){
+      var d=document.createElement("div");d.className="tok";
+      d.innerHTML='<i style="background:'+t[k]+'"></i><span>'+names[k-1]+' '+t[k]+'</span>';
+      tokens.appendChild(d);
+    }
+    btns.forEach(function(b,j){b.setAttribute("aria-pressed",j===i?"true":"false")});
+  }
+  T.forEach(function(t,i){
+    var b=document.createElement("button");b.type="button";
+    b.innerHTML='<span class="sw"><i style="background:'+t[3]+'"></i><i style="background:'+t[4]+'"></i><i style="background:'+t[5]+'"></i></span>'+t[0];
+    b.addEventListener("click",function(){apply(i)});
+    list.appendChild(b);btns.push(b);
+  });
+  apply(4);
+
+  var cb=document.getElementById("copy"),cmd=document.getElementById("cmd");
+  cb.addEventListener("click",function(){
+    var done=function(m){cb.textContent=m;setTimeout(function(){cb.textContent="Копировать"},1800)};
+    try{
+      navigator.clipboard.writeText(cmd.textContent).then(function(){done("Скопировано")},function(){sel()});
+    }catch(e){sel()}
+    function sel(){
+      var r=document.createRange();r.selectNodeContents(cmd);
+      var s=window.getSelection();s.removeAllRanges();s.addRange(r);done("Выделено, Ctrl+C");
+    }
+  });
+})();
+</script>
+</body>
+</html>

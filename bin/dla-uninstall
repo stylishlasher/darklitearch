@@ -1,0 +1,313 @@
+#!/usr/bin/env python3
+"""Restore DarkLiteArch configuration backups and remove managed files."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+PROGRAM = "dla-uninstall"
+REPO_ROOT = Path(__file__).resolve().parent.parent
+BACKUP_HELPER = REPO_ROOT / "bin" / "dla-backup"
+FIREFOX_HELPER = REPO_ROOT / "install" / "user" / "firefox.sh"
+SYSTEM_STATE_FILE = Path("/var/lib/darklitearch/backups.json")
+
+
+class UninstallError(Exception):
+    """An expected uninstall failure."""
+
+
+def user_state_file() -> Path:
+    override = os.environ.get("DLA_BACKUP_STATE")
+    if override:
+        return Path(override).expanduser().absolute()
+    return Path.home() / ".local" / "state" / "darklitearch" / "backups.json"
+
+
+def run(
+    command: list[str], *, check: bool = True
+) -> subprocess.CompletedProcess[str]:
+    try:
+        result = subprocess.run(
+            command,
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+    except (FileNotFoundError, PermissionError) as error:
+        raise UninstallError(f"could not run {command[0]}: {error}") from error
+    if check and result.returncode != 0:
+        detail = result.stdout.strip()
+        suffix = f": {detail}" if detail else ""
+        raise UninstallError(
+            f"command failed with status {result.returncode}: {' '.join(command)}{suffix}"
+        )
+    return result
+
+
+def scope_has_entries(scope: str, path: Path) -> bool:
+    if scope == "system" and not path.exists():
+        return False
+    command = [
+        str(BACKUP_HELPER),
+        "has-scope",
+        "--state-file",
+        str(path),
+        "--scope",
+        scope,
+    ]
+    if scope == "system":
+        command = ["sudo", *command]
+    result = run(command)
+    return result.stdout.strip() == "yes"
+
+
+def restore_user_scope(path: Path, *, dry_run: bool) -> None:
+    command = [
+        str(BACKUP_HELPER),
+        "restore",
+        "--state-file",
+        str(path),
+        "--scope",
+        "user",
+        "--baseline",
+    ]
+    if dry_run:
+        command.append("--dry-run")
+    result = run(command)
+    if result.stdout.strip():
+        print(result.stdout.strip())
+
+
+def stage_system_helper() -> Path:
+    stage_directory = Path(f"/run/darklitearch-uninstall-{os.getuid()}-{os.getpid()}")
+    staged_helper = stage_directory / "dla-backup"
+    run(
+        [
+            "sudo",
+            "install",
+            "-d",
+            "-m",
+            "0700",
+            "-o",
+            "root",
+            "-g",
+            "root",
+            str(stage_directory),
+        ]
+    )
+    run(
+        [
+            "sudo",
+            "install",
+            "-m",
+            "0700",
+            "-o",
+            "root",
+            "-g",
+            "root",
+            str(BACKUP_HELPER),
+            str(staged_helper),
+        ]
+    )
+    return staged_helper
+
+
+def restore_system_scope(staged_helper: Path, *, dry_run: bool) -> None:
+    command = [
+        "sudo",
+        str(staged_helper),
+        "restore",
+        "--state-file",
+        str(SYSTEM_STATE_FILE),
+        "--scope",
+        "system",
+        "--baseline",
+    ]
+    if dry_run:
+        command.append("--dry-run")
+    result = run(command)
+    if result.stdout.strip():
+        print(result.stdout.strip())
+
+
+def remove_local_package() -> None:
+    if os.environ.get("DLA_UNINSTALL_NO_PACKAGE") == "1":
+        return
+    if shutil.which("pacman") is None:
+        return
+    result = run(["pacman", "-Q", "darklitearch-config"], check=False)
+    if result.returncode != 0:
+        return
+    result = run(
+        ["sudo", "pacman", "-Rns", "--noconfirm", "darklitearch-config"]
+    )
+    if result.stdout.strip():
+        print(result.stdout.strip())
+
+
+def profile_manifest_path() -> Path:
+    state_home = os.environ.get("XDG_STATE_HOME")
+    base = Path(state_home) if state_home else Path.home() / ".local" / "state"
+    return base / "darklitearch" / "firefox.json"
+
+
+def managed_profile() -> dict[str, object] | None:
+    path = profile_manifest_path()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, OSError, UnicodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    return data
+
+
+def remove_webapp_profile() -> None:
+    profile = managed_profile()
+    if profile is None:
+        print("Keeping the Firefox profile: no DarkLiteArch ownership record was found")
+        return
+    if profile.get("created_by_darklitearch") is not True:
+        print("Keeping the pre-existing Firefox webapp profile")
+        try:
+            profile_manifest_path().unlink()
+        except FileNotFoundError:
+            pass
+        return
+    profile_path = profile.get("profile_path")
+    if not isinstance(profile_path, str) or not profile_path:
+        raise UninstallError("the Firefox ownership record has an invalid profile path")
+    if not FIREFOX_HELPER.is_file():
+        raise UninstallError(
+            "the Firefox profile helper is unavailable; package removal was stopped"
+        )
+
+    environment = os.environ.copy()
+    environment["DLA_SKIP_BACKUP"] = "1"
+    environment["DLA_EXPECTED_PROFILE_PATH"] = profile_path
+    try:
+        result = subprocess.run(
+            [str(FIREFOX_HELPER), "remove"],
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            env=environment,
+        )
+    except (FileNotFoundError, PermissionError) as error:
+        raise UninstallError(f"could not remove the Firefox webapp profile: {error}") from error
+    if result.returncode != 0:
+        detail = result.stdout.strip()
+        suffix = f": {detail}" if detail else ""
+        raise UninstallError(f"could not remove the Firefox webapp profile{suffix}")
+    if result.stdout.strip():
+        print(result.stdout.strip())
+
+    try:
+        profile_manifest_path().unlink()
+    except FileNotFoundError:
+        pass
+
+
+def remove_local_state() -> None:
+    state_dir = Path.home() / ".config" / "darklitearch"
+    try:
+        state_dir.rmdir()
+    except (FileNotFoundError, OSError):
+        pass
+
+
+def confirm() -> bool:
+    if not sys.stdin.isatty():
+        return False
+    answer = input(
+        "Restore backed-up configuration and remove DarkLiteArch files? [y/N] "
+    )
+    return answer.strip().casefold() in {"y", "yes"}
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--yes", action="store_true")
+    args = parser.parse_args(argv)
+
+    user_state = user_state_file()
+    user_entries = scope_has_entries("user", user_state)
+    system_entries = scope_has_entries("system", SYSTEM_STATE_FILE)
+    scopes = [
+        scope
+        for scope, present in (("user", user_entries), ("system", system_entries))
+        if present
+    ]
+    if not scopes:
+        print("No DarkLiteArch backups found")
+    else:
+        print(f"User backup registry: {user_state}")
+        print(f"System backup registry: {SYSTEM_STATE_FILE}")
+
+    profile = managed_profile()
+    if args.dry_run:
+        if user_entries:
+            print("[user]")
+            restore_user_scope(user_state, dry_run=True)
+        if system_entries:
+            print("[system]")
+            staged_helper = stage_system_helper()
+            try:
+                restore_system_scope(staged_helper, dry_run=True)
+            finally:
+                run(["sudo", "rm", "-rf", str(staged_helper.parent)], check=False)
+        if profile is not None and profile.get("created_by_darklitearch") is True:
+            print(
+                "remove managed Firefox webapp profile: "
+                f"{profile.get('profile_path', 'unknown')}"
+            )
+        else:
+            print("keep Firefox webapp profile")
+        print("remove the darklitearch-config package when installed")
+        return 0
+
+    if not args.yes and not confirm():
+        print("Uninstall cancelled; use --yes for non-interactive use")
+        return 1
+
+    staged_helper: Path | None = None
+    try:
+        if system_entries:
+            staged_helper = stage_system_helper()
+
+        # Firefox and user files must be handled while the package helpers are
+        # still available.  Package removal happens before system restoration
+        # so pacman cannot delete restored package-owned files again.
+        remove_webapp_profile()
+        if user_entries:
+            restore_user_scope(user_state, dry_run=False)
+
+        remove_local_package()
+
+        if system_entries and staged_helper is not None:
+            restore_system_scope(staged_helper, dry_run=False)
+    finally:
+        if staged_helper is not None:
+            run(["sudo", "rm", "-rf", str(staged_helper.parent)], check=False)
+
+    remove_local_state()
+
+    print("DarkLiteArch configuration was removed and backups were restored")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main(sys.argv[1:]))
+    except UninstallError as error:
+        print(f"{PROGRAM}: error: {error}", file=sys.stderr)
+        raise SystemExit(1)

@@ -179,7 +179,6 @@ EMOJI: tuple[tuple[str, str, str], ...] = (
     ("🐎", "horse", "animal race"),
     ("🐖", "pig", "animal farm"),
     ("🐑", "sheep", "animal farm"),
-    ("🦙", "llama", "animal"),
     ("🐐", "goat", "animal farm"),
     ("🦌", "deer", "animal"),
     ("🐕", "dog", "pet animal"),

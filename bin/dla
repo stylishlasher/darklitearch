@@ -20,6 +20,7 @@ Usage: dla <command>
 
 Commands:
   install           Install the desktop and user configuration
+  uninstall         Restore backups and remove DarkLiteArch files
   refresh           Reload the active theme, SwayFX and desktop components
   launch            Open the smart Fuzzel launcher
   theme [command]   Manage themes and wallpaper-generated palettes
@@ -50,6 +51,10 @@ require_command() {
 case "${1:-help}" in
   install)
     exec "$repo_root/install/all.sh"
+    ;;
+  uninstall)
+    shift
+    exec "$repo_root/bin/dla-uninstall" "$@"
     ;;
   refresh)
     exec "$repo_root/bin/dla-refresh"

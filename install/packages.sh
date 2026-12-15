@@ -30,14 +30,38 @@ fi
 
 sudo pacman -Syu --needed "${packages[@]}"
 
+# Build tools are needed only while yay and the AUR packages are built.  They
+# are intentionally absent from the permanent desktop package list.
+temporary_build_packages=(base-devel git)
+for package_name in "${temporary_build_packages[@]}"; do
+  if pacman -Qq "$package_name" >/dev/null 2>&1; then
+    printf -v "had_${package_name//-/_}" '1'
+  else
+    printf -v "had_${package_name//-/_}" '0'
+  fi
+done
+
+sudo pacman -S --needed --asdeps --noconfirm "${temporary_build_packages[@]}"
+
 if ! command -v yay >/dev/null 2>&1; then
   yay_build_dir="$(mktemp -d)"
   trap 'rm -rf "$yay_build_dir"' EXIT
   git clone --depth 1 https://aur.archlinux.org/yay-bin.git \
     "$yay_build_dir/yay-bin"
-  makepkg -C "$yay_build_dir/yay-bin" -si --noconfirm
+  makepkg --dir "$yay_build_dir/yay-bin" -C -si --noconfirm
   rm -rf "$yay_build_dir"
   trap - EXIT
 fi
 
 yay -S --needed --noconfirm "${aur_packages[@]}"
+
+cleanup_candidates=()
+if [[ "${had_base_devel:-0}" != "1" ]]; then
+  cleanup_candidates+=(base-devel)
+fi
+if [[ "${had_git:-0}" != "1" ]]; then
+  cleanup_candidates+=(git)
+fi
+if [[ ${#cleanup_candidates[@]} -gt 0 ]]; then
+  sudo pacman -Rns --asdeps --noconfirm "${cleanup_candidates[@]}"
+fi
