@@ -5,8 +5,16 @@ root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root_dir"
 
 mapfile -d '' shell_files < <(
-  find bin config default install scripts test -type f \( -name '*.sh' -o -path 'bin/*' \) \
-    -not -path '*/.git/*' -print0 2>/dev/null | sort -z
+  {
+    find bin config default install scripts test -type f -name '*.sh' \
+      -not -path '*/.git/*' -print0 2>/dev/null
+    while IFS= read -r -d '' candidate; do
+      first_line="$(head -n 1 -- "$candidate" 2>/dev/null || true)"
+      case "$first_line" in
+        *bash*|*/sh\ *) printf '%s\0' "$candidate" ;;
+      esac
+    done < <(find bin -type f -perm -u+x -print0 2>/dev/null)
+  } | sort -zu
 )
 
 if command -v shellcheck >/dev/null 2>&1; then
@@ -32,5 +40,19 @@ for file in "${json_files[@]}"; do
   fi
 done
 
-printf 'Validation passed: %d shell files, %d JSON files\n' \
-  "${#shell_files[@]}" "${#json_files[@]}"
+mapfile -d '' python_files < <(
+  {
+    find bin scripts -type f -name '*.py' -print0 2>/dev/null
+    while IFS= read -r -d '' candidate; do
+      first_line="$(head -n 1 -- "$candidate" 2>/dev/null || true)"
+      case "$first_line" in
+        *python*) printf '%s\0' "$candidate" ;;
+      esac
+    done < <(find bin -type f -perm -u+x -print0 2>/dev/null)
+  } | sort -zu
+)
+
+python3 -m py_compile "${python_files[@]}"
+
+printf 'Validation passed: %d shell files, %d JSON files, %d Python files\n' \
+  "${#shell_files[@]}" "${#json_files[@]}" "${#python_files[@]}"

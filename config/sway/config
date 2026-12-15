@@ -8,11 +8,12 @@ set $password_manager bitwarden
 set $lock swaylock-effects
 set $swaylock_config $HOME/.config/swaylock/config
 
+# The active palette is rendered into this file by `dla theme`.
+include ~/.config/sway/theme.conf
+
 # SwayFX appearance
 animation_duration_ms 150
 blur enable
-blur_passes 3
-blur_radius 5
 blur_noise 0.02
 blur_brightness 1.0
 blur_contrast 1.0
@@ -25,16 +26,9 @@ shadow_blur_radius 15
 shadow_color "#00000080"
 shadow_inactive_color "#00000040"
 shadow_offset 0 5
-default_dim_inactive 0.30
 dim_inactive_colors.unfocused "#00000080"
 dim_inactive_colors.urgent "#90000080"
 titlebar_separator enable
-
-layer_effects "waybar" {
-  blur enable;
-  shadows enable;
-  corner_radius 12;
-}
 
 # Layout
 default_border pixel 2

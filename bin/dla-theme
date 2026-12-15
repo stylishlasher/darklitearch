@@ -1,0 +1,239 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script_path="${BASH_SOURCE[0]}"
+while [[ -L "$script_path" ]]; do
+  link_target="$(readlink "$script_path")"
+  if [[ "$link_target" = /* ]]; then
+    script_path="$link_target"
+  else
+    script_path="$(cd "$(dirname "$script_path")" && pwd)/$link_target"
+  fi
+done
+
+repo_root="$(cd "$(dirname "$script_path")/.." && pwd)"
+themes_dir="${DLA_THEMES_DIR:-$repo_root/themes}"
+config_dir="${XDG_CONFIG_HOME:-$HOME/.config}"
+state_dir="$config_dir/darklitearch"
+state_file="$state_dir/theme"
+palette_file="$state_dir/palette.json"
+renderer="$repo_root/scripts/render-theme.py"
+foot_signal="$repo_root/scripts/foot-theme-signal.py"
+
+usage() {
+  cat <<'EOF'
+Usage: dla-theme [command]
+
+Commands:
+  list              List available themes
+  current           Show the active theme
+  set <theme>       Apply a named theme
+  menu              Choose a theme or wallpaper with Fuzzel
+  wallpaper <path>  Generate a palette from an image with Matugen
+  blur <0-10>       Change the current SwayFX blur radius
+  reload            Re-render the active palette into every component
+  palette           Print the active palette as JSON
+  help              Show this help
+EOF
+}
+
+require_command() {
+  local command_name="$1"
+  if ! command -v "$command_name" >/dev/null 2>&1; then
+    printf 'error: required command not found: %s\n' "$command_name" >&2
+    exit 1
+  fi
+}
+
+list_themes() {
+  find "$themes_dir" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort
+}
+
+current_theme() {
+  if [[ -r "$state_file" ]]; then
+    cat "$state_file"
+  else
+    printf 'unknown\n'
+  fi
+}
+
+refresh_components() {
+  if command -v swaymsg >/dev/null 2>&1; then
+    swaymsg reload || true
+  fi
+  if command -v pkill >/dev/null 2>&1; then
+    pkill -USR2 -x waybar || true
+  fi
+  if command -v makoctl >/dev/null 2>&1; then
+    makoctl reload || true
+  fi
+  if [[ -f "$palette_file" && -f "$foot_signal" ]]; then
+    python3 "$foot_signal" --palette "$palette_file" || true
+  fi
+}
+
+render_palette() {
+  local source_palette="$1"
+  local theme_name="$2"
+  python3 "$renderer" \
+    --palette "$source_palette" \
+    --config-dir "$config_dir" \
+    --theme-name "$theme_name"
+  refresh_components
+}
+
+apply_theme() {
+  local theme_name="$1"
+  local theme_dir="$themes_dir/$theme_name"
+
+  if [[ ! -d "$theme_dir" ]]; then
+    printf 'error: unknown theme: %s\n' "$theme_name" >&2
+    exit 1
+  fi
+  if [[ ! -f "$theme_dir/colors.json" ]]; then
+    printf 'error: theme has no colors.json: %s\n' "$theme_dir" >&2
+    exit 1
+  fi
+
+  render_palette "$theme_dir/colors.json" "$theme_name"
+  printf 'Applied theme: %s\n' "$theme_name"
+}
+
+apply_wallpaper() {
+  local wallpaper_path="$1"
+  local raw_palette
+  raw_palette="$(mktemp)"
+  trap 'rm -f "$raw_palette"' RETURN
+
+  if [[ ! -f "$wallpaper_path" ]]; then
+    printf 'error: wallpaper not found: %s\n' "$wallpaper_path" >&2
+    exit 1
+  fi
+
+  require_command matugen
+  matugen image "$wallpaper_path" \
+    --mode dark \
+    --type scheme-tonal-spot \
+    --prefer darkness \
+    --json hex > "$raw_palette"
+
+  render_palette "$raw_palette" "wallpaper:$(basename "$wallpaper_path")"
+  printf 'Generated palette from %s\n' "$wallpaper_path"
+}
+
+change_blur() {
+  local blur_value="$1"
+  if [[ ! "$blur_value" =~ ^[0-9]+$ ]] || (( blur_value > 10 )); then
+    printf 'error: blur must be an integer from 0 to 10\n' >&2
+    exit 2
+  fi
+  if [[ ! -f "$palette_file" ]]; then
+    printf 'error: no active palette; apply a theme first\n' >&2
+    exit 1
+  fi
+
+  python3 - "$palette_file" "$blur_value" <<'PY'
+import json
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+data = json.loads(path.read_text(encoding="utf-8"))
+data["blur"] = int(sys.argv[2])
+path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+PY
+  render_palette "$palette_file" "$(current_theme)"
+  printf 'SwayFX blur radius: %s\n' "$blur_value"
+}
+
+theme_menu() {
+  require_command fuzzel
+  local selection
+  local -a choices=()
+  local -a wallpaper_dirs=(
+    "$HOME/Pictures/Wallpapers"
+    "$HOME/Pictures"
+    "$HOME/.local/share/backgrounds"
+    "$HOME/.config/background"
+  )
+  local wallpaper_dir
+  local wallpaper_path
+
+  while IFS= read -r theme_name; do
+    choices+=("Theme: $theme_name")
+  done < <(list_themes)
+
+  for wallpaper_dir in "${wallpaper_dirs[@]}"; do
+    [[ -d "$wallpaper_dir" ]] || continue
+    while IFS= read -r wallpaper_path; do
+      choices+=("Wallpaper: $wallpaper_path")
+    done < <(find "$wallpaper_dir" -maxdepth 1 -type f -printf '%p\n' | sort)
+  done
+
+  selection="$(printf '%s\n' "${choices[@]}" | fuzzel \
+    --dmenu \
+    --config "$config_dir/fuzzel/fuzzel.conf" \
+    --prompt 'Theme: ')"
+
+  if [[ "$selection" == Theme:\ * ]]; then
+    apply_theme "${selection#Theme: }"
+  elif [[ "$selection" == Wallpaper:\ * ]]; then
+    apply_wallpaper "${selection#Wallpaper: }"
+  fi
+}
+
+case "${1:-menu}" in
+  list)
+    list_themes
+    ;;
+  current)
+    current_theme
+    ;;
+  set)
+    if [[ $# -lt 2 ]]; then
+      printf 'error: set requires a theme name\n' >&2
+      exit 2
+    fi
+    apply_theme "$2"
+    ;;
+  menu)
+    theme_menu
+    ;;
+  wallpaper)
+    if [[ $# -lt 2 ]]; then
+      printf 'error: wallpaper requires an image path\n' >&2
+      exit 2
+    fi
+    apply_wallpaper "$2"
+    ;;
+  blur)
+    if [[ $# -lt 2 ]]; then
+      printf 'error: blur requires a value from 0 to 10\n' >&2
+      exit 2
+    fi
+    change_blur "$2"
+    ;;
+  reload)
+    if [[ ! -f "$palette_file" ]]; then
+      apply_theme catppuccin-mocha
+    else
+      render_palette "$palette_file" "$(current_theme)"
+      printf 'Reloaded theme: %s\n' "$(current_theme)"
+    fi
+    ;;
+  palette)
+    if [[ ! -f "$palette_file" ]]; then
+      printf 'error: no active palette\n' >&2
+      exit 1
+    fi
+    cat "$palette_file"
+    ;;
+  help|-h|--help)
+    usage
+    ;;
+  *)
+    printf 'error: unknown command: %s\n\n' "$1" >&2
+    usage >&2
+    exit 2
+    ;;
+esac

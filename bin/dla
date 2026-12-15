@@ -22,6 +22,7 @@ Commands:
   install           Install the desktop and user configuration
   refresh           Reinstall user configuration and reload SwayFX
   launch            Open the Fuzzel application launcher
+  theme [command]   Manage themes and wallpaper-generated palettes
   browser           Open Firefox
   webapp URL        Open a URL in the isolated web-app profile
   terminal          Open a Foot terminal window
@@ -60,6 +61,10 @@ case "${1:-help}" in
   launch)
     require_command fuzzel
     exec fuzzel --config "${XDG_CONFIG_HOME:-$HOME/.config}/fuzzel/fuzzel.conf"
+    ;;
+  theme)
+    shift
+    exec "$repo_root/bin/dla-theme" "$@"
     ;;
   browser)
     require_command firefox

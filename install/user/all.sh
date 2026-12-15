@@ -11,6 +11,7 @@ install_file() {
 }
 
 install_file "$root_dir/config/sway/config" "$config_dir/sway/config"
+install_file "$root_dir/config/sway/theme.conf" "$config_dir/sway/theme.conf"
 install_file "$root_dir/config/waybar/config.json" "$config_dir/waybar/config.json"
 install_file "$root_dir/config/waybar/style.css" "$config_dir/waybar/style.css"
 install_file "$root_dir/config/fuzzel/fuzzel.conf" "$config_dir/fuzzel/fuzzel.conf"
@@ -23,7 +24,16 @@ install_file "$root_dir/config/environment.d/90-darklitearch.conf" \
 
 mkdir -p "$config_dir/sway/config.d"
 mkdir -p "$HOME/.local/bin"
-ln -sfn "$root_dir/bin/dla" "$HOME/.local/bin/dla"
+for command_path in "$root_dir"/bin/dla*; do
+  [[ -f "$command_path" ]] || continue
+  ln -sfn "$command_path" "$HOME/.local/bin/$(basename "$command_path")"
+done
+
+if [[ ! -f "$config_dir/darklitearch/theme" ]]; then
+  "$root_dir/bin/dla-theme" set catppuccin-mocha
+else
+  "$root_dir/bin/dla-theme" reload
+fi
 
 "$root_dir/install/user/firefox.sh"
 
