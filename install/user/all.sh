@@ -25,4 +25,6 @@ mkdir -p "$config_dir/sway/config.d"
 mkdir -p "$HOME/.local/bin"
 ln -sfn "$root_dir/bin/dla" "$HOME/.local/bin/dla"
 
+"$root_dir/install/user/firefox.sh"
+
 printf 'User configuration installed in %s\n' "$config_dir"

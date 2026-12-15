@@ -1,0 +1,9 @@
+@namespace url("http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul");
+
+/* Hide Firefox's tab strip and navigation/address toolbar in the web-app profile. */
+#TabsToolbar,
+#nav-bar,
+#urlbar,
+#urlbar-container {
+  visibility: collapse !important;
+}

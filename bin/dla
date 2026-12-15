@@ -22,6 +22,8 @@ Commands:
   install           Install the desktop and user configuration
   refresh           Reinstall user configuration and reload SwayFX
   launch            Open the Fuzzel application launcher
+  browser           Open Firefox
+  webapp URL        Open a URL in the isolated web-app profile
   terminal          Open a Foot terminal window
   lock              Lock the current session
   doctor            Check required desktop components
@@ -58,6 +60,17 @@ case "${1:-help}" in
   launch)
     require_command fuzzel
     exec fuzzel --config "${XDG_CONFIG_HOME:-$HOME/.config}/fuzzel/fuzzel.conf"
+    ;;
+  browser)
+    require_command firefox
+    exec firefox
+    ;;
+  webapp)
+    if [[ $# -lt 2 ]]; then
+      printf 'error: webapp requires a URL\n' >&2
+      exit 2
+    fi
+    exec "$repo_root/bin/dla-webapp" "$2"
     ;;
   terminal)
     require_command footclient

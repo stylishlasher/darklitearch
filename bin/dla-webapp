@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script_path="${BASH_SOURCE[0]}"
+while [[ -L "$script_path" ]]; do
+  link_target="$(readlink "$script_path")"
+  if [[ "$link_target" = /* ]]; then
+    script_path="$link_target"
+  else
+    script_path="$(cd "$(dirname "$script_path")" && pwd)/$link_target"
+  fi
+done
+
+repo_root="$(cd "$(dirname "$script_path")/.." && pwd)"
+firefox_installer="$repo_root/install/user/firefox.sh"
+
+usage() {
+  cat <<'EOF'
+Usage: dla-webapp <URL>
+       dla-webapp install
+       dla-webapp list
+       dla-webapp remove
+
+Commands:
+  install  Install Firefox policies and the managed webapp profile
+  list     Show the webapp profile path
+  remove   Remove the webapp profile and its managed customizations
+EOF
+}
+
+die() {
+  printf 'error: %s\n' "$*" >&2
+  exit 1
+}
+
+validate_url() {
+  local url="$1"
+
+  if (( ${#url} > 8192 )); then
+    die "URL is too long"
+  fi
+  if [[ ! "$url" =~ ^https?://[^/[:space:]]+ ]]; then
+    die "URL must be an absolute http:// or https:// URL"
+  fi
+  if [[ "$url" =~ [[:space:]] ]]; then
+    die "URL must not contain whitespace"
+  fi
+  if [[ "$url" =~ [[:cntrl:]] ]]; then
+    die "URL must not contain control characters"
+  fi
+}
+
+case "${1:-}" in
+  install|list|remove)
+    if (( $# != 1 )); then
+      usage >&2
+      exit 2
+    fi
+    exec "$firefox_installer" "$1"
+    ;;
+  help|-h|--help)
+    usage
+    exit 0
+    ;;
+esac
+
+if (( $# != 1 )); then
+  usage >&2
+  exit 2
+fi
+
+validate_url "$1"
+exec firefox -P webapp --no-remote "$1"

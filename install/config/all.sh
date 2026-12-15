@@ -29,6 +29,8 @@ done
 install -Dm644 "$root_dir/logo.txt" /usr/share/darklitearch/logo.txt
 install -Dm644 "$root_dir/icon.txt" /usr/share/darklitearch/icon.txt
 
+"$root_dir/install/config/firefox.sh"
+
 if command -v systemctl >/dev/null 2>&1; then
   systemctl enable greetd.service 2>/dev/null || true
 fi
