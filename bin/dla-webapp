@@ -21,10 +21,8 @@ Usage: dla-webapp <URL>
        dla-webapp list
        dla-webapp remove
 
-Commands:
-  install  Install Firefox policies and the managed webapp profile
-  list     Show the webapp profile path
-  remove   Remove the webapp profile and its managed customizations
+Launch an HTTP(S) URL in the isolated Firefox webapp profile, or manage that
+profile. The launch command is: firefox -P webapp --no-remote <URL>
 EOF
 }
 
@@ -33,41 +31,56 @@ die() {
   exit 1
 }
 
+require_command() {
+  local command_name="$1"
+  command -v "$command_name" >/dev/null 2>&1 || \
+    die "required command not found: $command_name"
+}
+
 validate_url() {
   local url="$1"
 
   if (( ${#url} > 8192 )); then
     die "URL is too long"
   fi
-  if [[ ! "$url" =~ ^https?://[^/[:space:]]+ ]]; then
-    die "URL must be an absolute http:// or https:// URL"
+
+  case "$url" in
+    http://*|https://*) ;;
+    *) die "URL must use the http:// or https:// scheme" ;;
+  esac
+
+  if [[ "$url" =~ [[:space:]] || "$url" =~ [[:cntrl:]] ]]; then
+    die "URL must not contain whitespace or control characters"
   fi
-  if [[ "$url" =~ [[:space:]] ]]; then
-    die "URL must not contain whitespace"
+  if [[ "$url" == *\\* ]]; then
+    die "URL must not contain backslashes"
   fi
-  if [[ "$url" =~ [[:cntrl:]] ]]; then
-    die "URL must not contain control characters"
-  fi
+
+  local authority="${url#*://}"
+  authority="${authority%%/*}"
+  authority="${authority%%\?*}"
+  authority="${authority%%#*}"
+  [[ -n "$authority" ]] || die "URL must include a host"
 }
 
-case "${1:-}" in
+command_name="${1:-}"
+case "$command_name" in
   install|list|remove)
-    if (( $# != 1 )); then
-      usage >&2
-      exit 2
-    fi
-    exec "$firefox_installer" "$1"
+    [[ $# -eq 1 ]] || die "'$command_name' does not accept additional arguments"
+    [[ -x "$firefox_installer" ]] || die "Firefox installer is not executable: $firefox_installer"
+    exec "$firefox_installer" "$command_name"
     ;;
-  help|-h|--help)
+  -h|--help|help)
     usage
-    exit 0
+    ;;
+  "")
+    usage >&2
+    exit 2
+    ;;
+  *)
+    [[ $# -eq 1 ]] || die "exactly one URL is required"
+    validate_url "$command_name"
+    require_command firefox
+    exec firefox -P webapp --no-remote "$command_name"
     ;;
 esac
-
-if (( $# != 1 )); then
-  usage >&2
-  exit 2
-fi
-
-validate_url "$1"
-exec firefox -P webapp --no-remote "$1"

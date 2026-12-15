@@ -6,14 +6,6 @@
     "SearchEngines": {
       "Default": "DuckDuckGo",
       "DefaultPrivate": "DuckDuckGo",
-      "Add": [
-        {
-          "Name": "DuckDuckGo",
-          "URLTemplate": "https://duckduckgo.com/?q={searchTerms}",
-          "Method": "GET",
-          "Encoding": "UTF-8"
-        }
-      ],
       "PreventInstalls": true
     },
     "FirefoxHome": {
